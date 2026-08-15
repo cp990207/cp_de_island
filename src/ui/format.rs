@@ -11,13 +11,27 @@ pub fn local_time_hm() -> String {
 
 /// Short balance line for the island pill: (optional provider label, amount).
 /// Shared by the live line and the roll-out overlay of the swap animation.
-pub fn coding_pill_line(result: &balance::ProviderResult) -> (Option<String>, String) {
+/// `usage` is the DeepSeek platform report when one exists — the DeepSeek
+/// line then becomes "¥41.69 · 今日¥0.52" (balance + today's spend).
+pub fn coding_pill_line(
+    result: &balance::ProviderResult,
+    usage: Option<&balance::deepseek_usage::DeepSeekUsageReport>,
+) -> (Option<String>, String) {
     match result {
         balance::ProviderResult::Balance(b)
-        | balance::ProviderResult::Both { balance: b, .. } => (
-            Some(b.provider.clone()),
-            format!("{} {:.2}", b.currency, b.remaining),
-        ),
+        | balance::ProviderResult::Both { balance: b, .. } => {
+            let sym = currency_symbol(&b.currency);
+            let line = if b.provider == "DeepSeek" {
+                if let Some(r) = usage {
+                    format!("{sym}{:.2} · 今日{sym}{:.2}", b.remaining, r.today_cost)
+                } else {
+                    format!("{sym}{:.2}", b.remaining)
+                }
+            } else {
+                format!("{sym}{:.2}", b.remaining)
+            };
+            (Some(b.provider.clone()), line)
+        }
         balance::ProviderResult::Quota(qs) => {
             if qs.quotas.is_empty() {
                 return (None, "No data".to_string());
@@ -40,6 +54,35 @@ pub fn coding_pill_line(result: &balance::ProviderResult) -> (Option<String>, St
                 .join(" · ");
             (Some(qs.quotas[0].provider.clone()), line)
         }
+    }
+}
+
+/// Currency symbol for display: CNY → ¥, USD → $, anything else shows the
+/// raw currency code.
+pub fn currency_symbol(currency: &str) -> String {
+    match currency.to_uppercase().as_str() {
+        "CNY" => "¥".to_string(),
+        "USD" => "$".to_string(),
+        c => c.to_string(),
+    }
+}
+
+/// Mask an account identifier for display: phone → "180****7313",
+/// email → "1**@qq.com". Anything unparseable degrades to bullets.
+pub fn mask_account(user: &str) -> String {
+    if let Some((local, domain)) = user.split_once('@') {
+        let first = local.chars().next().unwrap_or('*');
+        return format!("{first}**@{domain}");
+    }
+    let chars: Vec<char> = user.chars().collect();
+    match chars.len() {
+        0 => user.to_string(),
+        1..=6 => "****".to_string(),
+        n => format!(
+            "{}****{}",
+            chars[..3].iter().collect::<String>(),
+            chars[n - 4..].iter().collect::<String>()
+        ),
     }
 }
 

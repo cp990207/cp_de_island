@@ -70,15 +70,36 @@ pub fn App() -> Element {
         tip_step_at: use_signal(std::time::Instant::now),
         coding_step_at: use_signal(std::time::Instant::now),
     };
+    // Keyless DeepSeek instances never go through the balance fetch (no API
+    // key), so their cards + synthetic balances come from the usage cache at
+    // startup; `apply_deepseek` keeps them fresh afterwards.
+    let deepseek_usage = use_signal(balance::deepseek_usage::load_all_cached);
+    let deepseek_usage_err = use_signal(HashMap::new);
+    let mut seed_data = HashMap::new();
+    let mut seed_meta = HashMap::new();
+    for m in storage::load_monitors() {
+        if m.provider != "DeepSeek" || !m.key.trim().is_empty() {
+            continue;
+        }
+        seed_meta.insert(m.id.clone(), "DeepSeek".into());
+        if let Some(r) = deepseek_usage.peek().get(&m.id) {
+            seed_data.insert(
+                m.id.clone(),
+                balance::ProviderResult::Balance(balance::deepseek_usage::balance_from_report(r)),
+            );
+        }
+    }
     let balance = BalanceState {
-        data: use_signal(HashMap::new),
+        data: use_signal(move || seed_data),
         errors: use_signal(HashMap::new),
-        meta: use_signal(HashMap::new),
+        meta: use_signal(move || seed_meta),
         last_error: use_signal(String::new),
         kimi_history: use_signal(balance::quota_history::load),
         kimi_cost: use_signal(|| None),
         glm_history: use_signal(|| balance::quota_history::load_named("glm-quota-history.json")),
         zcode_cost: use_signal(|| None),
+        deepseek_usage,
+        deepseek_usage_err,
     };
 
     // --- background hooks ---

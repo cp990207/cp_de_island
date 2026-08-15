@@ -8,6 +8,7 @@
 //! signal and subscribe the calling component, exactly like calling a bare
 //! `Signal` — they exist so call sites read the same as before the grouping.
 
+use crate::balance::deepseek_usage::{self, DeepSeekUsageReport, TOKEN_EXPIRED};
 use crate::balance::quota_history::QuotaHistory;
 use crate::balance::{self, ProviderResult, quota_history};
 use crate::memo::{self, Memo, Priority};
@@ -119,6 +120,13 @@ pub struct BalanceState {
     /// report mined from ~/.zcode/cli/db/db.sqlite.
     pub glm_history: Signal<QuotaHistory>,
     pub zcode_cost: Signal<Option<balance::zcode_local::ZcodeCostReport>>,
+    /// DeepSeek platform usage reports, keyed by instance id (account-token
+    /// based; see `deepseek_usage`). Kept separate from `data` because
+    /// keyless DeepSeek instances never go through the balance fetch at all.
+    pub deepseek_usage: Signal<HashMap<String, DeepSeekUsageReport>>,
+    /// Per-instance DeepSeek usage fetch errors; `TOKEN_EXPIRED` entries mean
+    /// "re-login / re-paste" (yellow state, old data kept).
+    pub deepseek_usage_err: Signal<HashMap<String, String>>,
 }
 
 impl MemoListState {
@@ -471,8 +479,12 @@ pub struct FetchOutcome {
 /// can still pick icons/cost views).
 pub async fn fetch_monitors() -> FetchOutcome {
     let monitors = storage::load_monitors();
+    // Keyless DeepSeek instances must not hit the balance endpoint (an empty
+    // key is always 401): their balance comes from the usage summary wallets
+    // instead (see `apply_deepseek`).
     let keys: Vec<balance::MonitorKey> = monitors
         .iter()
+        .filter(|m| !(m.provider == "DeepSeek" && m.key.trim().is_empty()))
         .map(|m| balance::MonitorKey {
             id: m.id.clone(),
             provider: m.provider.clone(),
@@ -558,5 +570,138 @@ impl BalanceState {
     pub async fn refresh(self) {
         let outcome = fetch_monitors().await;
         self.apply(outcome);
+    }
+
+    /// Fold one DeepSeek usage round into the signals. Keyless instances get
+    /// a synthesized balance card from their summary wallets; failed
+    /// instances keep their old data (stale cache stays visible) but still
+    /// register a card so the error / re-login state is visible.
+    pub fn apply_deepseek(mut self, outcome: DeepSeekOutcome) {
+        let keyless: HashSet<String> = storage::load_monitors()
+            .into_iter()
+            .filter(|m| m.provider == "DeepSeek" && m.key.trim().is_empty())
+            .map(|m| m.id)
+            .collect();
+        let mut data = self.data.read().clone();
+        let mut meta = self.meta.read().clone();
+        for (id, report) in &outcome.usage {
+            meta.insert(id.clone(), "DeepSeek".into());
+            if keyless.contains(id) {
+                data.insert(
+                    id.clone(),
+                    ProviderResult::Balance(deepseek_usage::balance_from_report(report)),
+                );
+            }
+        }
+        for id in outcome.errors.keys() {
+            // Ensure the card exists even when the fetch failed and there is
+            // no cached report yet.
+            meta.insert(id.clone(), "DeepSeek".into());
+        }
+        self.data.set(data);
+        self.meta.set(meta);
+        self.deepseek_usage.set(outcome.usage);
+        self.deepseek_usage_err.set(outcome.errors);
+    }
+
+    /// Manual DeepSeek usage refresh (Add / account save / Re-fetch).
+    pub async fn refresh_deepseek(self) {
+        let outcome = refresh_deepseek_usage().await;
+        self.apply_deepseek(outcome);
+    }
+}
+
+/// Everything one DeepSeek usage round produced.
+pub struct DeepSeekOutcome {
+    pub usage: HashMap<String, DeepSeekUsageReport>,
+    pub errors: HashMap<String, String>,
+}
+
+/// Fetch platform usage for every DeepSeek instance that has credentials
+/// (token and/or password), logging in when a token is missing. Successful
+/// reports are cached to disk; failures go to the errors map so callers can
+/// keep showing stale data.
+pub async fn refresh_deepseek_usage() -> DeepSeekOutcome {
+    let monitors = storage::load_monitors();
+    let mut usage = HashMap::new();
+    let mut errors = HashMap::new();
+    for m in monitors.iter().filter(|m| m.provider == "DeepSeek") {
+        let has_token = m
+            .usage_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
+        let has_password = m
+            .account_user
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+            && m.account_pass
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty());
+        if !has_token && !has_password {
+            // Pure API-key legacy instance: balance-only, no usage to fetch.
+            continue;
+        }
+        match fetch_deepseek_instance(m).await {
+            Ok(report) => {
+                deepseek_usage::save_cached(&m.id, &report);
+                usage.insert(m.id.clone(), report);
+            }
+            Err(e) => {
+                errors.insert(m.id.clone(), e);
+            }
+        }
+    }
+    DeepSeekOutcome { usage, errors }
+}
+
+/// One instance's usage fetch: obtain a token (cached, or login) → fetch →
+/// on 401 with a password on file, re-login once and retry. The retry path
+/// is the only place a fresh token is minted mid-flight; a manual token that
+/// expired stays an error ("token expired") with old data intact.
+async fn fetch_deepseek_instance(m: &storage::MonitorEntry) -> Result<DeepSeekUsageReport, String> {
+    let device_id = storage::get_or_create_device_id();
+    // Obtain a token: reuse the stored one, or log in with the password
+    // (minting + persisting a fresh token) when none is stored.
+    let (token, token_from_pass) = if let Some(t) = m
+        .usage_token
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+    {
+        (t.to_string(), false)
+    } else if let (Some(user), Some(pass)) = (m.account_user.as_deref(), m.account_pass.as_deref())
+    {
+        match deepseek_usage::login(user, pass, &device_id).await {
+            Ok((t, _)) => {
+                storage::update_usage_token(&m.id, &t);
+                (t, true)
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    } else {
+        return Err("no credentials".into());
+    };
+
+    let tz = deepseek_usage::local_tz_secs();
+    match deepseek_usage::fetch_usage(&token, tz).await {
+        Ok(report) => Ok(report),
+        Err(balance::ProviderError::Auth(msg)) if msg == TOKEN_EXPIRED && token_from_pass => {
+            // Token expired mid-flight and a password is on file: re-login
+            // once and retry, writing the fresh token back.
+            if let (Some(user), Some(pass)) = (m.account_user.as_deref(), m.account_pass.as_deref())
+            {
+                match deepseek_usage::login(user, pass, &device_id).await {
+                    Ok((t, _)) => {
+                        storage::update_usage_token(&m.id, &t);
+                        deepseek_usage::fetch_usage(&t, tz)
+                            .await
+                            .map_err(|e| e.to_string())
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            } else {
+                Err(TOKEN_EXPIRED.to_string())
+            }
+        }
+        Err(e) => Err(e.to_string()),
     }
 }

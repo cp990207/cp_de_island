@@ -1609,6 +1609,7 @@ button {
   flex-shrink: 0;
 }
 .coding-card-key-dot.on { background: #34c759; }
+.coding-card-key-dot.warn { background: #ff9500; }
 .coding-card-key-dot.off { background: rgba(0, 0, 0, 0.15); }
 .coding-card-chevron {
   font-size: 10px;
@@ -1632,6 +1633,11 @@ button {
   background: rgba(255, 59, 48, 0.08);
   font-size: 11px;
   color: #ff3b30;
+}
+/* DeepSeek token-expired state: warn instead of hard-fail. */
+.coding-card-error.warn {
+  background: rgba(255, 149, 0, 0.08);
+  color: #ff9500;
 }
 /* Inline key management row inside each card body. */
 .card-key-row {
@@ -1715,6 +1721,19 @@ button {
 .card-key-select:focus {
   outline: none;
   border-color: rgba(0, 0, 0, 0.2);
+}
+
+/* Small hint/error line under the DeepSeek add row / account config row
+   (same grey small-text look as the coding-empty lines). */
+.add-hint {
+  font-size: 11px;
+  font-weight: 520;
+  color: var(--text-secondary);
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+.add-hint.error {
+  color: #ff3b30;
 }
 
 .provider-card {
@@ -2204,6 +2223,15 @@ button {
 
 .zcode-dim-bar-fill.glm {
   background: #059669;
+}
+
+.zcode-dim-bar-fill.deepseek {
+  background: #4f46e5;
+}
+
+.zcode-dim-name.invalid {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
 }
 
 .zcode-dim-meta {

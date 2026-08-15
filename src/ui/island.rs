@@ -103,6 +103,7 @@ pub fn Island(
         let data = balance.data.read();
         let errs = balance.errors.read();
         let meta = balance.meta.read();
+        let usage = balance.deepseek_usage.read();
         let mut ids: Vec<&String> = data.keys().collect();
         for k in errs.keys() {
             if !ids.contains(&k) {
@@ -116,7 +117,9 @@ pub fn Island(
         ids.iter()
             .map(|id| {
                 let label = meta.get(*id).cloned().unwrap_or_else(|| (*id).to_string());
-                let line = data.get(*id).map(|r| format::coding_pill_line(r).1);
+                let line = data
+                    .get(*id)
+                    .map(|r| format::coding_pill_line(r, usage.get(*id)).1);
                 ((*id).clone(), label, line)
             })
             .collect()

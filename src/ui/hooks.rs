@@ -135,12 +135,14 @@ pub fn use_balance_poller(mut balance: BalanceState) {
     use_future(move || async move {
         let mut last_monitors: Vec<storage::MonitorEntry> = storage::load_monitors();
         let mut last_fetch: Option<std::time::Instant> = None;
+        let mut last_deepseek: Option<std::time::Instant> = None;
         let mut last_scan: Option<std::time::Instant> = None;
         let mut history = balance::quota_history::load();
         let mut glm_hist = balance::quota_history::load_named("glm-quota-history.json");
         loop {
             let monitors = storage::load_monitors();
             let monitors_changed = monitors != last_monitors;
+            let has_deepseek = monitors.iter().any(|m| m.provider == "DeepSeek");
             // Fetch when monitors changed, or every 5 minutes, or on first run.
             let should_fetch = !monitors.is_empty()
                 && (monitors_changed
@@ -165,6 +167,18 @@ pub fn use_balance_poller(mut balance: BalanceState) {
             } else {
                 // Keep last_monitors in sync even when skipping fetch.
                 last_monitors = monitors;
+            }
+
+            // DeepSeek platform usage has its own 10-minute beat: the data is
+            // daily-granularity, and the login token should not be hammered
+            // (the platform has no SLA on these endpoints).
+            let should_fetch_usage = has_deepseek
+                && (monitors_changed
+                    || last_deepseek.is_none_or(|t| t.elapsed() >= Duration::from_secs(600)));
+            if should_fetch_usage {
+                let outcome = state::refresh_deepseek_usage().await;
+                balance.apply_deepseek(outcome);
+                last_deepseek = Some(std::time::Instant::now());
             }
 
             // Local CLI session-log scan for token/cost stats. Needs no API

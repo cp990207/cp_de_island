@@ -27,3 +27,15 @@ Copy-Item "target\debug\build\webview2-com-sys-*\out\x64\WebView2Loader.dll" -De
 `.side-left` / `.side-right` 的宽度变化必须始终通过 `flex-grow` + `flex-basis`（数值↔数值可插值）表达。
 若在 `flex: 1`（flex 驱动）与 `width: 48px`（长度）之间切换，CSS transition 无法插值，会导致左右互切时一侧瞬缩、一侧瞬开。
 折叠侧固定 `flex-grow: 0; flex-basis: 48px`，展开侧 `flex-grow: 1; flex-basis: 0px`；过渡速率统一走 `--motion-grow` + `--spring-gentle`，与圆球↔岛展开一致。
+
+## DeepSeek 平台内部接口（用量统计）
+
+官方 API 只有 `/user/balance`（Bearer = API key）；用量数据在 platform.deepseek.com 网页端，必须用**账号登录 token**（2026-08 起 API key 作 Bearer 已拒绝，报 40003）。实现见 `src/balance/deepseek_usage.rs`，字段坑点：
+
+- 登录：`POST /auth-api/v0/users/login`（手机号填 `mobile`+`area_code:"+86"`，邮箱填 `email`；`device_id` 用 16 字节随机数 base64，持久化复用；密码错误 `data.biz_code == 2`）。token 取 `data.biz_data.user.token`，无明确过期，HTTP 401 时重登。
+- 数据端点均需 `Authorization: Bearer <token>` + `x-client-platform: web` + `x-app-version: 1.0.0` + Chrome UA；成功判定 `code == 0 && data.biz_code == 0`。
+- `GET /api/v0/users/get_user_summary`：`normal_wallets` = 充值余额、`bonus_wallets` = 赠送余额（高精度**字符串**），`total_costs` = 累计消费；旧字段 `monthly_costs` 已弃用。有了它，API key 的余额接口完全冗余。
+- `GET /api/v0/usage/by_api_key/amount|cost?start=<秒>&end=<秒>&tz=<偏移秒>`：`start`/`end` 左闭右开，`tz` 须为 900 的倍数（北京 28800）；`bucket` 是秒数 86400；`series[]` 是 key×model 笛卡尔积，`api_key` 是对象（`name` 展示名、`sensitive_id` 打码、`valid=false` 已删除 key）；`buckets[]` 覆盖区间每一天（无用量也给 0）。
+- amount 的 `usage` 4 个 key 固定：`PROMPT_CACHE_HIT_TOKEN` / `PROMPT_CACHE_MISS_TOKEN` / `RESPONSE_TOKEN` / `REQUEST`（**无 PROMPT_TOKEN**，输入 = HIT+MISS；REQUEST 只算请求数）。旧接口值是字符串、新接口是数字——解析必须两者兼容（`de_f64` / `usage_u64`）。
+- cost 的 `biz_data.data` 按币种分组（一般 1 个元素），`cost` 是高精度十进制**字符串**，服务端已算好价格，直接 parse 累加即可，**不需要本地价格表**。
+- 用量轮询 ≥10 分钟一次；凭据只存本地明文 JSON。

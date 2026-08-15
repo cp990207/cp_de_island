@@ -1,4 +1,5 @@
 pub mod deepseek;
+pub mod deepseek_usage;
 pub mod glm;
 pub mod kimi;
 pub mod kimi_local;

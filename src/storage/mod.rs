@@ -7,8 +7,11 @@ mod monitors;
 mod settings;
 
 pub use memos::{load_memos, save_memos};
-pub use monitors::{MonitorEntry, load_monitors, remove_monitor, save_monitor};
-pub use settings::{load_window_pos, save_window_pos};
+pub use monitors::{
+    MonitorEntry, clear_account, load_monitors, remove_monitor, save_account_monitor, save_monitor,
+    update_account, update_usage_token,
+};
+pub use settings::{get_or_create_device_id, load_window_pos, save_window_pos};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -71,3 +74,9 @@ fn write_json<T: Serialize>(path: &Path, value: &T) {
     };
     atomic_write(path, &json);
 }
+
+/// Tests that point `APPDATA` at scratch dirs must serialize: env vars are
+/// process-global, so two parallel tests would clobber each other's data
+/// dir mid-test.
+#[cfg(test)]
+pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

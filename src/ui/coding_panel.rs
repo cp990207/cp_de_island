@@ -2,9 +2,14 @@
 //! bars, usage history, local token cost), plus the always-visible "Add
 //! monitor" row. Fetch results come in via `BalanceState`; everything else
 //! (card expand state, history view toggle, add-row draft) is panel-local.
+//!
+//! DeepSeek instances are account-based: the add row switches to an
+//! account+password/token form, and expanded cards show platform usage
+//! (per-day / per-model / per-key) plus an account-config section.
 
 use super::format::{self, fmt_tokens};
 use super::state::BalanceState;
+use crate::balance::deepseek_usage::{self, Credential};
 use crate::balance::{ProviderResult, kimi_local::CostData};
 use crate::storage;
 use dioxus::prelude::*;
@@ -54,8 +59,12 @@ pub fn CodingPanel(balance: BalanceState) -> Element {
     // input + Add button) so there's always a visible entry point. The card
     // list only renders instances already saved, so without this row there'd
     // be no way to add the very first (or next, or duplicate) provider.
+    // DeepSeek swaps the key input for account + password/token inputs.
     let add_provider = use_signal(|| String::from("Kimi"));
     let add_key = use_signal(String::new);
+    let add_secret = use_signal(String::new);
+    let add_busy = use_signal(|| false);
+    let add_error = use_signal(String::new);
 
     rsx! {
         div {
@@ -67,11 +76,19 @@ pub fn CodingPanel(balance: BalanceState) -> Element {
                     let data = balance.data.read();
                     let errs = balance.errors.read();
                     let meta = balance.meta.read();
-                    // Instance list = successes ∪ failures, so a fetch that
-                    // errored still has a card to show. Keys here are monitor
+                    // Instance list = successes ∪ failures ∪ known types, so
+                    // a fetch that errored still has a card to show, and
+                    // keyless DeepSeek instances (registered via meta only)
+                    // render their account-config card even before their
+                    // first successful usage fetch. Keys here are monitor
                     // instance ids (e.g. "glm-mon-2"), not provider names.
                     let mut ids: Vec<&String> = data.keys().collect();
                     for k in errs.keys() {
+                        if !ids.contains(&k) {
+                            ids.push(k);
+                        }
+                    }
+                    for k in meta.keys() {
                         if !ids.contains(&k) {
                             ids.push(k);
                         }
@@ -93,6 +110,9 @@ pub fn CodingPanel(balance: BalanceState) -> Element {
                                     AddMonitorRow {
                                         add_provider,
                                         add_key,
+                                        add_secret,
+                                        add_busy,
+                                        add_error,
                                         saved_keys_version,
                                         balance,
                                     }
@@ -142,11 +162,7 @@ pub fn CodingPanel(balance: BalanceState) -> Element {
                                         result: data.get(&id).cloned(),
                                         error: errs.get(&id).cloned(),
                                         pname: meta.get(&id).cloned().unwrap_or_default(),
-                                        has_key: monitors.iter().any(|m| m.id == id),
-                                        masked_key: monitors
-                                            .iter()
-                                            .find(|m| m.id == id)
-                                            .map(|m| mask_key(&m.key)),
+                                        entry: monitors.iter().find(|m| m.id == id).cloned(),
                                         balance,
                                         card_expanded,
                                         hist_weekly,
@@ -158,10 +174,14 @@ pub fn CodingPanel(balance: BalanceState) -> Element {
                             // below the scrollable list, at the panel bottom:
                             // [provider select] [key] [Add]. Always visible —
                             // no dedup, so adding a second GLM (etc.) just
-                            // works.
+                            // works. DeepSeek shows account + password/token
+                            // inputs instead of the single key input.
                             AddMonitorRow {
                                 add_provider,
                                 add_key,
+                                add_secret,
+                                add_busy,
+                                add_error,
                                 saved_keys_version,
                                 balance,
                             }
@@ -185,7 +205,8 @@ fn mask_key(key: &str) -> String {
 
 /// One provider card: header (icon, title, quick summary, key dot, chevron)
 /// plus, when open, the detail block — error banner, quota bars, usage
-/// history chart, local token cost, and inline key management.
+/// history chart, local token cost, DeepSeek platform usage, and inline key
+/// / account management.
 #[component]
 fn ProviderCard(
     id: String,
@@ -194,8 +215,8 @@ fn ProviderCard(
     /// Provider TYPE name for this instance (e.g. "GLM"); duplicate instances
     /// share the title and are told apart by the masked key in the body.
     pname: String,
-    has_key: bool,
-    masked_key: Option<String>,
+    /// The saved monitor entry (API key + optional DeepSeek account fields).
+    entry: Option<storage::MonitorEntry>,
     balance: BalanceState,
     card_expanded: Signal<HashSet<String>>,
     hist_weekly: Signal<bool>,
@@ -203,7 +224,7 @@ fn ProviderCard(
 ) -> Element {
     let mut card_expanded = card_expanded;
     let mut hist_weekly = hist_weekly;
-    let mut saved_keys_version = saved_keys_version;
+    let saved_keys_version = saved_keys_version;
 
     let is_open = card_expanded.read().contains(&id);
     let err_msg = error;
@@ -253,6 +274,7 @@ fn ProviderCard(
     let zcode_cost_r = balance.zcode_cost.read();
     let is_kimi = pname == "Kimi";
     let is_glm = pname == "GLM";
+    let is_deepseek = pname == "DeepSeek";
     let hist_bars: Vec<f64> = if is_kimi {
         if weekly_view {
             kimi_hist.weekly.iter().map(|c| c.pct).collect()
@@ -283,6 +305,39 @@ fn ProviderCard(
         .map(|r| r.by_source().iter().map(|s| s.requests).sum())
         .unwrap_or(0);
     let cost_title = if is_glm { "Token cost (est.) · ZCode" } else { "Token cost (est.)" };
+
+    // DeepSeek: platform usage report + per-instance error state.
+    let ds_usage = if is_deepseek {
+        balance.deepseek_usage.read().get(&id).cloned()
+    } else {
+        None
+    };
+    let ds_err = if is_deepseek {
+        balance.deepseek_usage_err.read().get(&id).cloned()
+    } else {
+        None
+    };
+    let ds_expired = ds_err
+        .as_deref()
+        .is_some_and(|e| e.contains(deepseek_usage::TOKEN_EXPIRED));
+    // Account config: unconfigured (or legacy key-only) instances show the
+    // same account + password/token form as the add row.
+    let account_user = entry.as_ref().and_then(|e| e.account_user.clone());
+    let account_pass = entry.as_ref().and_then(|e| e.account_pass.clone());
+    let has_key = entry.as_ref().is_some_and(|e| !e.key.trim().is_empty());
+    let masked_key = entry.as_ref().map(|e| mask_key(&e.key));
+    let dot_class = if account_user.is_some() {
+        if ds_err.is_none() { "on" } else { "warn" }
+    } else {
+        "off"
+    };
+    // Account-config draft state (per card).
+    let mut acct_user = use_signal(String::new);
+    let mut acct_secret = use_signal(String::new);
+    let acct_busy = use_signal(|| false);
+    let acct_error = use_signal(String::new);
+    let acct_user_value = acct_user.read().clone();
+    let acct_secret_value = acct_secret.read().clone();
 
     rsx! {
         div {
@@ -453,35 +508,282 @@ fn ProviderCard(
                             }
                         }
                     }
+                    // ---- DeepSeek platform usage (account token based) ----
+                    if is_deepseek {
+                        if let Some(ref e) = ds_err {
+                            div { class: if ds_expired { "coding-card-error warn" } else { "coding-card-error" },
+                                span { "⚠ {e}" }
+                            }
+                        }
+                        // Balance grid: 余额 / 其中充值 / 其中赠送. For keyless
+                        // instances this is the synthesized Balance entry from
+                        // the usage summary wallets — same display path.
+                        if let Some(ProviderResult::Balance(b)) = &result {
+                            if let Some(breakdown) = &b.breakdown {
+                                {
+                                    let sym = format::currency_symbol(&b.currency);
+                                    rsx! {
+                                        div { class: "kimi-block",
+                                            div { class: "kimi-block-head",
+                                                span { class: "kimi-block-title", "Balance" }
+                                            }
+                                            div { class: "kimi-cost-grid",
+                                                div { class: "kimi-cost-cell",
+                                                    span { class: "kimi-cost-value", "{sym}{b.total:.2}" }
+                                                    span { class: "kimi-cost-label", "Balance" }
+                                                }
+                                                div { class: "kimi-cost-cell",
+                                                    span { class: "kimi-cost-value", "{sym}{breakdown.paid:.2}" }
+                                                    span { class: "kimi-cost-label", "Top-up" }
+                                                }
+                                                div { class: "kimi-cost-cell",
+                                                    span { class: "kimi-cost-value", "{sym}{breakdown.granted:.2}" }
+                                                    span { class: "kimi-cost-label", "Granted" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(report) = &ds_usage {
+                            {
+                                let sym = format::currency_symbol(&report.currency);
+                                let max_cost = report
+                                    .days
+                                    .iter()
+                                    .map(|d| d.cost)
+                                    .fold(0.0f64, f64::max)
+                                    .max(1e-9);
+                                let has_usage = report.days.iter().any(|d| d.cost > 0.0);
+                                rsx! {
+                                // Overview: today / 30d cost, tokens, requests.
+                                div { class: "kimi-block",
+                                    div { class: "kimi-block-head",
+                                        span { class: "kimi-block-title", "Usage (platform) · 30d" }
+                                    }
+                                    div { class: "kimi-cost-grid",
+                                        div { class: "kimi-cost-cell",
+                                            span { class: "kimi-cost-value", "{sym}{report.today_cost:.2}" }
+                                            span { class: "kimi-cost-label", "Today" }
+                                        }
+                                        div { class: "kimi-cost-cell",
+                                            span { class: "kimi-cost-value", "{sym}{report.cost_30d:.2}" }
+                                            span { class: "kimi-cost-label", "30 days" }
+                                        }
+                                        div { class: "kimi-cost-cell",
+                                            span { class: "kimi-cost-value", "{fmt_tokens(report.tokens_30d)}" }
+                                            span { class: "kimi-cost-label", "30d tokens" }
+                                        }
+                                        div { class: "kimi-cost-cell",
+                                            span { class: "kimi-cost-value", "{report.requests_30d}" }
+                                            span { class: "kimi-cost-label", "30d requests" }
+                                        }
+                                    }
+                                    // Per-day cost bars.
+                                    if has_usage {
+                                        div { class: "kimi-chart cost",
+                                            for d in &report.days {
+                                                {
+                                                    let h = (d.cost / max_cost * 100.0).round().max(2.0) as u64;
+                                                    rsx! {
+                                                        div {
+                                                            class: "kimi-chart-bar cost",
+                                                            key: "{d.date}",
+                                                            style: "height: {h}%;",
+                                                            title: "{d.date}: {sym}{d.cost:.2} · {fmt_tokens(d.tokens)} tokens · {d.requests} reqs",
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        span { class: "kimi-empty", "No usage in the last 30 days." }
+                                    }
+                                }
+                                // Cost share by model, with cache hit rate.
+                                if !report.models.is_empty() {
+                                    div { class: "kimi-block",
+                                        div { class: "kimi-block-head",
+                                            span { class: "kimi-block-title", "By model" }
+                                        }
+                                        for m in &report.models {
+                                            {
+                                                let w = if report.cost_30d > 0.0 {
+                                                    m.cost / report.cost_30d * 100.0
+                                                } else {
+                                                    0.0
+                                                };
+                                                let hit = if m.cache_hit_rate > 0.0 {
+                                                    format!("hit {:.1}%", m.cache_hit_rate * 100.0)
+                                                } else {
+                                                    "hit --".to_string()
+                                                };
+                                                rsx! {
+                                                    div { class: "zcode-dim-row", key: "{m.model}",
+                                                        span { class: "zcode-dim-name", "{m.model}" }
+                                                        div { class: "zcode-dim-bar",
+                                                            div { class: "zcode-dim-bar-fill deepseek", style: "width: {w:.0}%;" }
+                                                        }
+                                                        span { class: "zcode-dim-meta", "{m.requests} reqs · {fmt_tokens(m.tokens)} tok · {hit} · {sym}{m.cost:.2}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                // Cost share by API key; deleted keys greyed out.
+                                if !report.keys.is_empty() {
+                                    div { class: "kimi-block",
+                                        div { class: "kimi-block-head",
+                                            span { class: "kimi-block-title", "By API key" }
+                                        }
+                                        for k in &report.keys {
+                                            {
+                                                let w = if report.cost_30d > 0.0 {
+                                                    k.cost / report.cost_30d * 100.0
+                                                } else {
+                                                    0.0
+                                                };
+                                                let label = if k.masked.is_empty() {
+                                                    k.name.clone()
+                                                } else {
+                                                    format!("{} ({})", k.name, k.masked)
+                                                };
+                                                rsx! {
+                                                    div { class: "zcode-dim-row", key: "{k.name}",
+                                                        span {
+                                                            class: if k.valid { "zcode-dim-name" } else { "zcode-dim-name invalid" },
+                                                            "{label}"
+                                                        }
+                                                        div { class: "zcode-dim-bar",
+                                                            div { class: "zcode-dim-bar-fill deepseek", style: "width: {w:.0}%;" }
+                                                        }
+                                                span { class: "zcode-dim-meta", "{k.requests} reqs · {fmt_tokens(k.tokens)} tok · {sym}{k.cost:.2}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                        }
                     // Inline key management for this instance. Cards only render for
                     // already-saved instances, so this is always the "configured" branch:
                     // masked key + Re-fetch + Remove. Adding a new instance (incl. a
                     // duplicate provider) happens via the Add row at the list bottom.
                     div { class: "card-key-row",
-                        if let Some(m) = masked_key {
-                            span { class: "card-key-masked", "{m}" }
-                            button {
-                                class: "card-key-btn",
-                                title: "Re-fetch",
-                                onclick: move |_| {
-                                    spawn(async move {
-                                        balance.refresh().await;
-                                    });
-                                },
-                                "↻"
+                        if has_key {
+                            if let Some(m) = masked_key {
+                                span { class: "card-key-masked", "{m}" }
                             }
-                            button {
-                                class: "card-key-btn danger",
-                                title: "Remove",
-                                onclick: move |_| {
-                                    storage::remove_monitor(&id);
-                                    saved_keys_version.set(saved_keys_version() + 1);
-                                    spawn(async move {
-                                        balance.refresh().await;
-                                    });
-                                },
-                                "✕"
+                        }
+                        button {
+                            class: "card-key-btn",
+                            title: "Re-fetch",
+                            onclick: move |_| {
+                                spawn(async move {
+                                    balance.refresh().await;
+                                    if is_deepseek {
+                                        balance.refresh_deepseek().await;
+                                    }
+                                });
+                            },
+                            "↻"
+                        }
+                        button {
+                            class: "card-key-btn danger",
+                            title: "Remove",
+                            onclick: { let id = id.clone(); move |_| {
+                                remove_monitor_instance(&id, &pname, balance, saved_keys_version);
+                            } },
+                            "✕"
+                        }
+                    }
+                    // DeepSeek account config (below the API key row).
+                    if is_deepseek {
+                        if account_user.is_none() {
+                            div { class: "kimi-empty", "登录平台账号后可查看按天/按模型/按 key 用量" }
+                        }
+                        div { class: "card-key-row",
+                            if let Some(user) = &account_user {
+                                span { class: "card-key-masked", "{format::mask_account(user)}" }
+                                span {
+                                    class: "coding-card-key-dot {dot_class}",
+                                    title: if ds_expired {
+                                        "登录态过期，请重新登录或粘贴 token"
+                                    } else if account_user.is_some() {
+                                        "平台账号已配置"
+                                    } else {
+                                        "未配置平台账号"
+                                    },
+                                }
+                                if account_pass.is_some() {
+                                    button {
+                                        class: "card-key-btn",
+                                        title: "Clear the token and re-login with the password",
+                                        onclick: { let id = id.clone(); move |_| {
+                                            relogin_account(&id, balance, saved_keys_version);
+                                        } },
+                                        "重新登录"
+                                    }
+                                }
+                                button {
+                                    class: "card-key-btn danger",
+                                    title: "清除账号凭据（保留 API key）",
+                                    onclick: { let id = id.clone(); move |_| {
+                                        clear_card_account(&id, balance, saved_keys_version);
+                                    } },
+                                    "清除账号"
+                                }
+                            } else {
+                                input {
+                                    class: "card-key-input",
+                                    value: "{acct_user_value}",
+                                    placeholder: "手机号或邮箱",
+                                    oninput: move |evt| acct_user.set(evt.value()),
+                                }
+                                input {
+                                    class: "card-key-input",
+                                    r#type: "password",
+                                    value: "{acct_secret_value}",
+                                    placeholder: "密码，或粘贴的 token",
+                                    oninput: move |evt| acct_secret.set(evt.value()),
+                                    onkeydown: { let id = id.clone(); move |evt| {
+                                        if evt.key() == Key::Enter {
+                                            save_card_account(
+                                                &id,
+                                                &acct_user.read().clone(),
+                                                &acct_secret.read().clone(),
+                                                acct_busy,
+                                                acct_error,
+                                                saved_keys_version,
+                                                balance,
+                                            );
+                                        }
+                                    } },
+                                }
+                                button {
+                                    class: "card-key-btn primary",
+                                    onclick: { let id = id.clone(); move |_| {
+                                        save_card_account(
+                                            &id,
+                                            &acct_user.read().clone(),
+                                            &acct_secret.read().clone(),
+                                            acct_busy,
+                                            acct_error,
+                                            saved_keys_version,
+                                            balance,
+                                        );
+                                    } },
+                                    if *acct_busy.read() { "登录中…" } else { "登录并保存" }
+                                }
                             }
+                        }
+                        if !acct_error.read().is_empty() {
+                            span { class: "add-hint error", "{acct_error.read()}" }
                         }
                     }
                 }
@@ -512,24 +814,213 @@ fn submit_monitor_key(
     });
 }
 
-/// One-line "Add monitor" row: [provider select] [API key input] [Add].
+/// DeepSeek add-row submit: identify the secret (password or pasted token)
+/// via the platform, then save the account monitor and kick off the usage
+/// fetch immediately (not waiting for the 10-minute poller beat). The Add
+/// button spins while identifying; failures show as red text and nothing is
+/// persisted.
+fn submit_deepseek_account(
+    add_key: Signal<String>,
+    add_secret: Signal<String>,
+    mut add_busy: Signal<bool>,
+    mut add_error: Signal<String>,
+    saved_keys_version: Signal<u32>,
+    balance: BalanceState,
+) {
+    let user = add_key.read().trim().to_string();
+    let secret = add_secret.read().trim().to_string();
+    if user.is_empty() || secret.is_empty() {
+        return;
+    }
+    add_busy.set(true);
+    add_error.set(String::new());
+    let device_id = storage::get_or_create_device_id();
+    spawn(async move {
+        let mut add_key = add_key;
+        let mut add_secret = add_secret;
+        let mut add_busy = add_busy;
+        let mut add_error = add_error;
+        let mut saved_keys_version = saved_keys_version;
+        let result = deepseek_usage::identify_credential(&user, &secret, &device_id).await;
+        add_busy.set(false);
+        match result {
+            Ok(Credential::Password { token, .. }) => {
+                storage::save_account_monitor("DeepSeek", &user, Some(&secret), &token);
+            }
+            Ok(Credential::Token) => {
+                storage::save_account_monitor("DeepSeek", &user, None, &secret);
+            }
+            Err(e) => {
+                add_error.set(e.to_string());
+                return;
+            }
+        }
+        add_key.set(String::new());
+        add_secret.set(String::new());
+        saved_keys_version.set(saved_keys_version() + 1);
+        balance.refresh_deepseek().await;
+    });
+}
+
+/// Card-level "登录并保存": identify the entered credential and attach it to
+/// the existing instance (unlike the add row, which creates a new one).
+fn save_card_account(
+    id: &str,
+    user: &str,
+    secret: &str,
+    mut acct_busy: Signal<bool>,
+    mut acct_error: Signal<String>,
+    saved_keys_version: Signal<u32>,
+    balance: BalanceState,
+) {
+    if user.is_empty() || secret.is_empty() {
+        return;
+    }
+    let id = id.to_string();
+    let user = user.to_string();
+    let secret = secret.to_string();
+    acct_busy.set(true);
+    acct_error.set(String::new());
+    let device_id = storage::get_or_create_device_id();
+    spawn(async move {
+        let mut acct_busy = acct_busy;
+        let mut acct_error = acct_error;
+        let mut saved_keys_version = saved_keys_version;
+        let result = deepseek_usage::identify_credential(&user, &secret, &device_id).await;
+        acct_busy.set(false);
+        match result {
+            Ok(Credential::Password { token, .. }) => {
+                storage::update_account(&id, &user, Some(&secret), Some(&token));
+            }
+            Ok(Credential::Token) => {
+                storage::update_account(&id, &user, None, Some(&secret));
+            }
+            Err(e) => {
+                acct_error.set(e.to_string());
+                return;
+            }
+        }
+        saved_keys_version.set(saved_keys_version() + 1);
+        balance.refresh_deepseek().await;
+    });
+}
+
+/// 重新登录: clear-then-re-login with the stored password, then refresh. A
+/// failure leaves the yellow "token expired" state on the card.
+fn relogin_account(id: &str, mut balance: BalanceState, mut saved_keys_version: Signal<u32>) {
+    let id = id.to_string();
+    spawn(async move {
+        let device_id = storage::get_or_create_device_id();
+        let Some(entry) = storage::load_monitors().into_iter().find(|m| m.id == id) else {
+            return;
+        };
+        let (Some(user), Some(pass)) = (entry.account_user, entry.account_pass) else {
+            return;
+        };
+        match deepseek_usage::login(&user, &pass, &device_id).await {
+            Ok((token, _)) => {
+                storage::update_usage_token(&id, &token);
+                saved_keys_version.set(saved_keys_version() + 1);
+                balance.refresh_deepseek().await;
+            }
+            Err(e) => {
+                let mut errs = balance.deepseek_usage_err.read().clone();
+                errs.insert(id.clone(), e.to_string());
+                balance.deepseek_usage_err.set(errs);
+            }
+        }
+    });
+}
+
+/// 清除账号: drop the account credentials (API key kept) and remove the
+/// usage cache + in-memory usage state for this instance.
+fn clear_card_account(id: &str, mut balance: BalanceState, mut saved_keys_version: Signal<u32>) {
+    let id = id.to_string();
+    storage::clear_account(&id);
+    deepseek_usage::delete_cached(&id);
+    let mut usage = balance.deepseek_usage.read().clone();
+    usage.remove(&id);
+    balance.deepseek_usage.set(usage);
+    let mut errs = balance.deepseek_usage_err.read().clone();
+    errs.remove(&id);
+    balance.deepseek_usage_err.set(errs);
+    // Keyless instances got their balance from the usage summary — drop the
+    // synthesized entry too (the card stays, showing the account-config form).
+    let keyless = storage::load_monitors()
+        .iter()
+        .find(|m| m.id == id)
+        .is_none_or(|m| m.key.trim().is_empty());
+    if keyless {
+        let mut data = balance.data.read().clone();
+        data.remove(&id);
+        balance.data.set(data);
+    }
+    saved_keys_version.set(saved_keys_version() + 1);
+}
+
+/// Remove an instance entirely: providers.json, cache file, and all in-memory
+/// maps so no stale card survives the next fetch.
+fn remove_monitor_instance(
+    id: &str,
+    pname: &str,
+    mut balance: BalanceState,
+    mut saved_keys_version: Signal<u32>,
+) {
+    let id = id.to_string();
+    storage::remove_monitor(&id);
+    let mut data = balance.data.read().clone();
+    data.remove(&id);
+    balance.data.set(data);
+    let mut errs = balance.errors.read().clone();
+    errs.remove(&id);
+    balance.errors.set(errs);
+    let mut meta = balance.meta.read().clone();
+    meta.remove(&id);
+    balance.meta.set(meta);
+    if pname == "DeepSeek" {
+        deepseek_usage::delete_cached(&id);
+        let mut usage = balance.deepseek_usage.read().clone();
+        usage.remove(&id);
+        balance.deepseek_usage.set(usage);
+        let mut derr = balance.deepseek_usage_err.read().clone();
+        derr.remove(&id);
+        balance.deepseek_usage_err.set(derr);
+    }
+    saved_keys_version.set(saved_keys_version() + 1);
+    spawn(async move {
+        balance.refresh().await;
+    });
+}
+
+/// One-line "Add monitor" row: [provider select] [key input] [Add] — or, for
+/// DeepSeek, [account] [password or token] [Add] with a token-fetch hint.
 /// Pinned at the bottom of the coding panel (outside the scrollable card
 /// list, so it never scrolls away) and also shown inside the empty state.
 /// Always visible — no toggle — so there's a permanent entry point for adding
-/// the first, next, or a duplicate provider. On Add: `save_monitor` appends a new
-/// instance (ids like glm-mon-1 / glm-mon-2, never dedupes), then a fresh
+/// the first, next, or a duplicate provider. On Add: `save_monitor` appends a
+/// new instance (ids like glm-mon-1 / glm-mon-2, never dedupes), then a fresh
 /// fetch makes it appear as its own card.
 #[component]
 fn AddMonitorRow(
     add_provider: Signal<String>,
     add_key: Signal<String>,
+    add_secret: Signal<String>,
+    add_busy: Signal<bool>,
+    add_error: Signal<String>,
     saved_keys_version: Signal<u32>,
     balance: BalanceState,
 ) -> Element {
     let mut add_provider = add_provider;
     let mut add_key = add_key;
+    let mut add_secret = add_secret;
+    let add_busy = add_busy;
+    let mut add_error = add_error;
     let cur_provider = add_provider.read().clone();
     let cur_key = add_key.read().clone();
+    let cur_secret = add_secret.read().clone();
+    let is_deepseek = cur_provider == "DeepSeek";
+    let busy = *add_busy.read();
+    let err = add_error.read().clone();
     rsx! {
         div {
             class: "card-key-row monitor-add-row",
@@ -538,36 +1029,98 @@ fn AddMonitorRow(
                 value: "{cur_provider}",
                 onchange: move |evt| {
                     add_provider.set(evt.value());
+                    // Switching provider never carries draft input over.
+                    add_key.set(String::new());
+                    add_secret.set(String::new());
+                    add_error.set(String::new());
                 },
                 option { value: "Kimi",    "Kimi" }
                 option { value: "GLM",     "GLM" }
                 option { value: "DeepSeek","DeepSeek" }
                 option { value: "MiniMax", "MiniMax" }
             }
-            input {
-                class: "card-key-input",
-                r#type: "password",
-                value: "{cur_key}",
-                placeholder: "Paste API key...",
-                oninput: move |evt| {
-                    add_key.set(evt.value());
-                },
-                onkeydown: move |evt| {
-                    if evt.key() == Key::Enter {
+            if is_deepseek {
+                input {
+                    class: "card-key-input",
+                    value: "{cur_key}",
+                    placeholder: "手机号或邮箱",
+                    oninput: move |evt| {
+                        add_key.set(evt.value());
+                        add_error.set(String::new());
+                    },
+                    onkeydown: move |evt| {
+                        if evt.key() == Key::Enter {
+                            submit_deepseek_account(add_key, add_secret, add_busy, add_error, saved_keys_version, balance);
+                        }
+                        if evt.key() == Key::Escape {
+                            add_key.set(String::new());
+                            add_secret.set(String::new());
+                            evt.stop_propagation();
+                        }
+                    },
+                }
+                input {
+                    class: "card-key-input",
+                    r#type: "password",
+                    value: "{cur_secret}",
+                    placeholder: "密码，或粘贴的 token",
+                    oninput: move |evt| {
+                        add_secret.set(evt.value());
+                        add_error.set(String::new());
+                    },
+                    onkeydown: move |evt| {
+                        if evt.key() == Key::Enter {
+                            submit_deepseek_account(add_key, add_secret, add_busy, add_error, saved_keys_version, balance);
+                        }
+                        if evt.key() == Key::Escape {
+                            add_key.set(String::new());
+                            add_secret.set(String::new());
+                            evt.stop_propagation();
+                        }
+                    },
+                }
+                button {
+                    class: "card-key-btn primary",
+                    disabled: busy,
+                    onclick: move |_| {
+                        submit_deepseek_account(add_key, add_secret, add_busy, add_error, saved_keys_version, balance);
+                    },
+                    if busy { "登录中…" } else { "Add" }
+                }
+            } else {
+                input {
+                    class: "card-key-input",
+                    r#type: "password",
+                    value: "{cur_key}",
+                    placeholder: "Paste API key...",
+                    oninput: move |evt| {
+                        add_key.set(evt.value());
+                    },
+                    onkeydown: move |evt| {
+                        if evt.key() == Key::Enter {
+                            submit_monitor_key(add_provider, add_key, saved_keys_version, balance);
+                        }
+                        if evt.key() == Key::Escape {
+                            add_key.set(String::new());
+                            evt.stop_propagation();
+                        }
+                    },
+                }
+                button {
+                    class: "card-key-btn primary",
+                    onclick: move |_| {
                         submit_monitor_key(add_provider, add_key, saved_keys_version, balance);
-                    }
-                    if evt.key() == Key::Escape {
-                        add_key.set(String::new());
-                        evt.stop_propagation();
-                    }
-                },
+                    },
+                    "Add"
+                }
             }
-            button {
-                class: "card-key-btn primary",
-                onclick: move |_| {
-                    submit_monitor_key(add_provider, add_key, saved_keys_version, balance);
-                },
-                "Add"
+        }
+        if is_deepseek {
+            div { class: "add-hint",
+                "token 获取：浏览器登录 platform.deepseek.com → F12 控制台 → JSON.parse(localStorage.userToken).value"
+            }
+            if !err.is_empty() {
+                div { class: "add-hint error", "{err}" }
             }
         }
     }
