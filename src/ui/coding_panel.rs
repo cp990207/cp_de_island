@@ -10,7 +10,10 @@
 use super::format::{self, fmt_tokens};
 use super::state::BalanceState;
 use crate::balance::deepseek_usage::{self, Credential};
-use crate::balance::{ProviderResult, kimi_local::CostData};
+use crate::balance::{
+    ProviderResult,
+    kimi_local::{CostData, TokenCount},
+};
 use crate::storage;
 use dioxus::prelude::*;
 use std::collections::HashSet;
@@ -306,6 +309,62 @@ fn ProviderCard(
         .unwrap_or(0);
     let cost_title = if is_glm { "Token cost (est.) · ZCode" } else { "Token cost (est.)" };
 
+    // Daily-tokens chart: model filter (None = all models) applied over the
+    // report's per-day per-model buckets; the stacked bars then always show
+    // input/output/cache for the chosen slice.
+    let mut model_filter = use_signal(|| Option::<String>::None);
+    let active_model = model_filter.read().clone();
+    let chart_days: Vec<(String, TokenCount)> = cost_opt
+        .map(|r| match active_model.as_deref() {
+            None => r
+                .daily()
+                .iter()
+                .map(|(d, s)| (d.clone(), s.tokens))
+                .collect(),
+            Some(m) => r
+                .daily_models()
+                .iter()
+                .map(|(d, v)| {
+                    let t = v
+                        .iter()
+                        .find(|(n, _)| n == m)
+                        .map(|(_, t)| *t)
+                        .unwrap_or_default();
+                    (d.clone(), t)
+                })
+                .collect(),
+        })
+        .unwrap_or_default();
+    let tok_max = chart_days
+        .iter()
+        .map(|(_, t)| t.total())
+        .fold(0u64, u64::max)
+        .max(1);
+    // Daily-cost line chart: SVG points on a 300x56 viewBox, 4px/6px padding.
+    let line_pts: Vec<(f64, f64, String, f64)> = cost_opt
+        .map(|r| {
+            let daily = r.daily();
+            let n = daily.len();
+            daily
+                .iter()
+                .enumerate()
+                .map(|(i, (day, d))| {
+                    let x = 4.0 + if n > 1 { i as f64 / (n - 1) as f64 * 292.0 } else { 146.0 };
+                    let y = 50.0 - (d.cost / cost_max) * 44.0;
+                    (x, y, day.clone(), d.cost)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let line_points: String = line_pts
+        .iter()
+        .map(|(x, y, _, _)| format!("{x:.1},{y:.1}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line_has_cost = line_pts.iter().any(|(_, _, _, c)| *c > 0.0);
+    let line_first = line_pts.first().map(|(_, _, d, _)| d.clone());
+    let line_last = line_pts.last().map(|(_, _, d, _)| d.clone());
+
     // DeepSeek: platform usage report + per-instance error state.
     let ds_usage = if is_deepseek {
         balance.deepseek_usage.read().get(&id).cloned()
@@ -445,6 +504,10 @@ fn ProviderCard(
                                     span { class: "kimi-cost-label", "Today" }
                                 }
                                 div { class: "kimi-cost-cell",
+                                    span { class: "kimi-cost-value", "{fmt_tokens(report.today_tokens().total())}" }
+                                    span { class: "kimi-cost-label", "today tokens" }
+                                }
+                                div { class: "kimi-cost-cell",
                                     span { class: "kimi-cost-value", "¥{report.month_cost():.2}" }
                                     span { class: "kimi-cost-label", "30 days" }
                                 }
@@ -452,33 +515,146 @@ fn ProviderCard(
                                     span { class: "kimi-cost-value", "{fmt_tokens(report.month_tokens().total())}" }
                                     span { class: "kimi-cost-label", "30d tokens" }
                                 }
-                                div { class: "kimi-cost-cell",
-                                    if let Some((_, model, t)) = report.last_request() {
-                                        span { class: "kimi-cost-value", "{fmt_tokens(t.total())}" }
-                                        span { class: "kimi-cost-label", "{model}" }
-                                    } else {
-                                        span { class: "kimi-cost-value", "—" }
-                                        span { class: "kimi-cost-label", "Last request" }
-                                    }
-                                }
                             }
-                            span { class: "kimi-cost-today",
-                                "In {fmt_tokens(report.today_tokens().input)} · Out {fmt_tokens(report.today_tokens().output)} · Cache {fmt_tokens(report.today_tokens().cache_read)} · {report.today_requests()} reqs today"
-                            }
-                            if !report.daily().is_empty() {
-                                div { class: "kimi-chart cost",
-                                    for (day, d) in report.daily() {
-                                        {
-                                            let h = (d.cost / cost_max * 100.0).round().max(2.0) as u64;
-                                            rsx! {
-                                                div {
-                                                    class: "kimi-chart-bar cost",
-                                                    key: "{day}",
-                                                    style: "height: {h}%;",
-                                                    title: "{day}: ¥{d.cost:.2} · {fmt_tokens(d.tokens.total())} tokens",
+                            // Today's spend split by model (cost share bar).
+                            if !report.today_by_model().is_empty() {
+                                span { class: "kimi-block-title", "Today by model" }
+                                for m in report.today_by_model() {
+                                    {
+                                        let tc = report.today_cost();
+                                        let tt = report.today_tokens().total();
+                                        let w = if tc > 0.0 {
+                                            m.cost / tc * 100.0
+                                        } else if tt > 0 {
+                                            m.tokens.total() as f64 / tt as f64 * 100.0
+                                        } else {
+                                            0.0
+                                        };
+                                        let cache = m.tokens.cache_read + m.tokens.cache_write;
+                                        rsx! {
+                                            div { class: "zcode-dim-row", key: "{m.name}",
+                                                span { class: "zcode-dim-name", title: "{m.name}", "{m.name}" }
+                                                div { class: "zcode-dim-bar",
+                                                    div { class: "zcode-dim-bar-fill kimi", style: "width: {w:.0}%;" }
+                                                }
+                                                span { class: "zcode-dim-meta",
+                                                    "{m.requests} reqs · In {fmt_tokens(m.tokens.input)} · Out {fmt_tokens(m.tokens.output)} · Cache {fmt_tokens(cache)} · ¥{m.cost:.2}"
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                                span { class: "kimi-cost-today", "{report.today_requests()} reqs today" }
+                            }
+                        }
+                        // Daily tokens, stacked input/output/cache; the chips
+                        // filter the whole chart down to a single model.
+                        if !report.daily().is_empty() {
+                            div { class: "kimi-block",
+                                div { class: "kimi-block-head",
+                                    span { class: "kimi-block-title", "Daily tokens" }
+                                    if !report.model_names().is_empty() {
+                                        div { class: "kimi-chips",
+                                            button {
+                                                class: if active_model.is_none() { "kimi-chip on" } else { "kimi-chip" },
+                                                onclick: move |_| model_filter.set(None),
+                                                "All"
+                                            }
+                                            for name in report.model_names() {
+                                                {
+                                                    let name = name.clone();
+                                                    let name_set = name.clone();
+                                                    let on = active_model.as_deref() == Some(name.as_str());
+                                                    rsx! {
+                                                        button {
+                                                            key: "{name}",
+                                                            class: if on { "kimi-chip on" } else { "kimi-chip" },
+                                                            onclick: move |_| model_filter.set(Some(name_set.clone())),
+                                                            "{name}"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "kimi-chart-stack",
+                                    for (day, t) in &chart_days {
+                                        {
+                                            let cache = t.cache_read + t.cache_write;
+                                            let hi = t.input as f64 / tok_max as f64 * 100.0;
+                                            let ho = t.output as f64 / tok_max as f64 * 100.0;
+                                            let hc = cache as f64 / tok_max as f64 * 100.0;
+                                            let tip = match active_model.as_deref() {
+                                                Some(m) => format!(
+                                                    "{day} · {m}: In {} · Out {} · Cache {}",
+                                                    fmt_tokens(t.input),
+                                                    fmt_tokens(t.output),
+                                                    fmt_tokens(cache)
+                                                ),
+                                                None => format!(
+                                                    "{day}: In {} · Out {} · Cache {}",
+                                                    fmt_tokens(t.input),
+                                                    fmt_tokens(t.output),
+                                                    fmt_tokens(cache)
+                                                ),
+                                            };
+                                            rsx! {
+                                                div { class: "kimi-chart-col", key: "{day}", title: "{tip}",
+                                                    if t.input > 0 {
+                                                        div { class: "kimi-chart-seg in", style: "height: {hi:.1}%;" }
+                                                    }
+                                                    if t.output > 0 {
+                                                        div { class: "kimi-chart-seg out", style: "height: {ho:.1}%;" }
+                                                    }
+                                                    if cache > 0 {
+                                                        div { class: "kimi-chart-seg cache", style: "height: {hc:.1}%;" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "kimi-legend",
+                                    span { class: "kimi-legend-item", span { class: "kimi-dot in" } "In" }
+                                    span { class: "kimi-legend-item", span { class: "kimi-dot out" } "Out" }
+                                    span { class: "kimi-legend-item", span { class: "kimi-dot cache" } "Cache" }
+                                }
+                            }
+                        }
+                        // Daily cost as a line chart over the same 30-day window.
+                        if line_has_cost {
+                            div { class: "kimi-block",
+                                div { class: "kimi-block-head",
+                                    span { class: "kimi-block-title", "Daily cost" }
+                                    span { class: "kimi-line-peak", "peak ¥{cost_max:.2}" }
+                                }
+                                div { class: "kimi-line-chart",
+                                    svg {
+                                        view_box: "0 0 300 56",
+                                        preserve_aspect_ratio: "none",
+                                        polyline { points: "{line_points}" }
+                                        for (x, y, day, c) in &line_pts {
+                                            circle {
+                                                key: "{day}",
+                                                cx: "{x:.1}",
+                                                cy: "{y:.1}",
+                                                r: "2.5",
+                                                // svg elements have no `title`
+                                                // attribute in dioxus-html;
+                                                // pass it through as a custom
+                                                // attribute for the tooltip.
+                                                "title": "{day}: ¥{c:.2}",
+                                            }
+                                        }
+                                    }
+                                }
+                                div { class: "kimi-line-scale",
+                                    if let Some(f) = &line_first {
+                                        span { "{f}" }
+                                    }
+                                    if let Some(l) = &line_last {
+                                        span { "{l}" }
                                     }
                                 }
                             }

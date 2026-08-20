@@ -37,7 +37,6 @@ pub struct ZcodeCostReport {
     pub today_tokens: TokenCount,
     pub month_tokens: TokenCount,
     pub today_requests: u64,
-    pub last_request: Option<(i64, String, TokenCount)>,
     /// (day, stats) 升序，最近 30 天。
     pub daily: Vec<(String, DailyStat)>,
     /// 请求来源分布（main_turn / subagent / session_title / compact）。
@@ -59,9 +58,6 @@ impl super::kimi_local::CostData for ZcodeCostReport {
     }
     fn today_requests(&self) -> u64 {
         self.today_requests
-    }
-    fn last_request(&self) -> Option<&(i64, String, TokenCount)> {
-        self.last_request.as_ref()
     }
     fn daily(&self) -> &[(String, DailyStat)] {
         &self.daily
@@ -242,6 +238,5 @@ pub fn build_report() -> ZcodeCostReport {
     // 来源按请求数降序，便于稳定展示。
     report.by_source.sort_by(|a, b| b.requests.cmp(&a.requests));
 
-    report.last_request = records.last().map(|r| (r.ts_ms, r.model.clone(), r.tokens));
     report
 }

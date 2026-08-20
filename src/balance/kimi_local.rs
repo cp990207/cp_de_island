@@ -13,6 +13,7 @@
 //! Parsed records are cached per file (keyed by mtime+size) so the periodic
 //! re-scan only re-reads files that actually changed.
 
+use super::zcode_local::DimensionStat;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -317,25 +318,42 @@ pub struct CostReport {
     pub today_tokens: TokenCount,
     pub month_tokens: TokenCount,
     pub today_requests: u64,
-    pub last_request: Option<(i64, String, TokenCount)>,
     /// (day, stats) ascending, trailing 30 days.
     pub daily: Vec<(String, DailyStat)>,
+    /// Today's per-model breakdown, cost descending.
+    pub today_by_model: Vec<DimensionStat>,
+    /// (day, [(model, tokens)]) ascending over the 30-day window; each day's
+    /// model list is token-total descending. Feeds the model-filtered stacked
+    /// token chart.
+    pub daily_models: Vec<(String, Vec<(String, TokenCount)>)>,
+    /// Models seen in the 30-day window, month token-total descending
+    /// (filter-chip order).
+    pub model_names: Vec<String>,
 }
 
 /// Unified read-only view over the two cost-report structs
 /// (`kimi_local::CostReport` and `zcode_local::ZcodeCostReport`) so a single
 /// rendering function can drive the detail block for any provider. The two
-/// structs share their first seven fields verbatim; `by_source` defaults to
-/// an empty slice for Kimi (which has no such dimension).
+/// structs share their first six fields verbatim; `by_source` and the
+/// per-model dimensions default to empty for providers without them.
 pub trait CostData {
     fn today_cost(&self) -> f64;
     fn month_cost(&self) -> f64;
     fn today_tokens(&self) -> &TokenCount;
     fn month_tokens(&self) -> &TokenCount;
     fn today_requests(&self) -> u64;
-    fn last_request(&self) -> Option<&(i64, String, TokenCount)>;
     fn daily(&self) -> &[(String, DailyStat)];
     fn by_source(&self) -> &[super::zcode_local::DimensionStat] {
+        &[]
+    }
+    /// Kimi's per-model dimensions; empty for providers without one.
+    fn today_by_model(&self) -> &[super::zcode_local::DimensionStat] {
+        &[]
+    }
+    fn daily_models(&self) -> &[(String, Vec<(String, TokenCount)>)] {
+        &[]
+    }
+    fn model_names(&self) -> &[String] {
         &[]
     }
 }
@@ -356,11 +374,17 @@ impl CostData for CostReport {
     fn today_requests(&self) -> u64 {
         self.today_requests
     }
-    fn last_request(&self) -> Option<&(i64, String, TokenCount)> {
-        self.last_request.as_ref()
-    }
     fn daily(&self) -> &[(String, DailyStat)] {
         &self.daily
+    }
+    fn today_by_model(&self) -> &[DimensionStat] {
+        &self.today_by_model
+    }
+    fn daily_models(&self) -> &[(String, Vec<(String, TokenCount)>)] {
+        &self.daily_models
+    }
+    fn model_names(&self) -> &[String] {
+        &self.model_names
     }
 }
 
@@ -375,6 +399,9 @@ pub fn build_report(records: &[UsageRecord]) -> CostReport {
         format!("{:04}-{:02}-{:02}", d.year(), d.month() as u8, d.day())
     };
     let mut daily: BTreeMap<String, DailyStat> = BTreeMap::new();
+    let mut today_models: BTreeMap<String, DimensionStat> = BTreeMap::new();
+    let mut daily_models: BTreeMap<String, BTreeMap<String, TokenCount>> = BTreeMap::new();
+    let mut month_models: BTreeMap<String, TokenCount> = BTreeMap::new();
 
     for r in records {
         let day = local_day(r.ts_ms);
@@ -387,17 +414,50 @@ pub fn build_report(records: &[UsageRecord]) -> CostReport {
             let d = daily.entry(day.clone()).or_default();
             d.cost += cost;
             d.tokens += r.tokens;
+            *daily_models
+                .entry(day.clone())
+                .or_default()
+                .entry(r.model.clone())
+                .or_default() += r.tokens;
+            *month_models.entry(r.model.clone()).or_default() += r.tokens;
         }
         if day == today {
             report.today_cost += cost;
             report.today_tokens += r.tokens;
             report.today_requests += 1;
+            let m = today_models
+                .entry(r.model.clone())
+                .or_insert_with(|| DimensionStat {
+                    name: r.model.clone(),
+                    requests: 0,
+                    tokens: TokenCount::default(),
+                    cost: 0.0,
+                });
+            m.requests += 1;
+            m.tokens += r.tokens;
+            m.cost += cost;
         }
     }
     report.daily = daily.into_iter().collect();
-    report.last_request = records
-        .last()
-        .map(|r| (r.ts_ms, r.model.clone(), r.tokens));
+    let mut today_by_model: Vec<DimensionStat> = today_models.into_values().collect();
+    // Cost descending; unpriced models (cost 0) fall back to token volume.
+    today_by_model.sort_by(|a, b| {
+        b.cost
+            .total_cmp(&a.cost)
+            .then(b.tokens.total().cmp(&a.tokens.total()))
+    });
+    report.today_by_model = today_by_model;
+    report.daily_models = daily_models
+        .into_iter()
+        .map(|(day, m)| {
+            let mut v: Vec<(String, TokenCount)> = m.into_iter().collect();
+            v.sort_by_key(|(_, t)| std::cmp::Reverse(t.total()));
+            (day, v)
+        })
+        .collect();
+    let mut month_models: Vec<(String, TokenCount)> = month_models.into_iter().collect();
+    month_models.sort_by_key(|(_, t)| std::cmp::Reverse(t.total()));
+    report.model_names = month_models.into_iter().map(|(n, _)| n).collect();
     report
 }
 
@@ -497,10 +557,57 @@ mod tests {
         assert_eq!(report.today_tokens.input, 1_001_000);
         // Only the k3 request is priced: 1M input @ ¥20.
         assert_eq!(report.today_cost, 20.0);
-        assert!(report.last_request.is_some());
         // Today's daily entry carries both cost and total tokens.
         let (_, day) = &report.daily[0];
         assert_eq!(day.cost, 20.0);
         assert_eq!(day.tokens.total(), 1_001_500);
+    }
+
+    #[test]
+    fn per_model_breakdown_is_aggregated_and_sorted() {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let t = |input: u64, output: u64, cr: u64, cw: u64| TokenCount {
+            input,
+            output,
+            cache_read: cr,
+            cache_write: cw,
+        };
+        let records = vec![
+            UsageRecord { ts_ms: now_ms, model: "k3-256k".into(), tokens: t(2_000_000, 0, 0, 0) },
+            UsageRecord { ts_ms: now_ms, model: "k3".into(), tokens: t(1_000_000, 0, 0, 0) },
+            UsageRecord { ts_ms: now_ms, model: "k3-256k".into(), tokens: t(0, 100_000, 500_000, 0) },
+            UsageRecord { ts_ms: now_ms, model: "mystery".into(), tokens: t(9_000_000, 0, 0, 0) },
+        ];
+        let report = build_report(&records);
+
+        // today_by_model: k3-256k = 2M in (¥20) + 100k out + 500k cache read
+        //   (¥5 + ¥0.5) = ¥25.5; k3 = ¥20; mystery = ¥0 but most tokens.
+        assert_eq!(report.today_by_model.len(), 3);
+        let k256k = &report.today_by_model[0];
+        assert_eq!(k256k.name, "k3-256k");
+        assert_eq!(k256k.requests, 2);
+        assert_eq!(k256k.tokens.input, 2_000_000);
+        assert_eq!(k256k.tokens.output, 100_000);
+        assert_eq!(k256k.tokens.cache_read, 500_000);
+        assert!((k256k.cost - 25.5).abs() < 1e-9);
+        assert_eq!(report.today_by_model[1].name, "k3");
+        // Unpriced model sorts last despite the largest token count.
+        assert_eq!(report.today_by_model[2].name, "mystery");
+        assert_eq!(report.today_by_model[2].cost, 0.0);
+
+        // model_names order follows month token volume: mystery > k3-256k > k3.
+        assert_eq!(report.model_names, vec!["mystery", "k3-256k", "k3"]);
+
+        // daily_models mirrors the day buckets of `daily`, per-model tokens intact.
+        assert_eq!(report.daily_models.len(), 1);
+        let (day, models) = &report.daily_models[0];
+        assert_eq!(day, &report.daily[0].0);
+        let get = |n: &str| models.iter().find(|(m, _)| m == n).map(|(_, t)| *t);
+        assert_eq!(get("k3-256k").unwrap().total(), 2_600_000);
+        assert_eq!(get("k3").unwrap().input, 1_000_000);
+        assert_eq!(get("mystery").unwrap().input, 9_000_000);
     }
 }

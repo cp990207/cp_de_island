@@ -12,7 +12,7 @@ A lightweight "Dynamic Island" style floating widget for Windows, inspired by Ap
 
 ## Current Status
 
-v1.2.0 stable release — a personal-use desktop utility. This release adds DeepSeek platform account usage statistics (daily cost, per-model / per-API-key breakdown, cache hit rate).
+v1.3.0 stable release — a personal-use desktop utility. This release redesigns the Kimi token-cost block: today / 30-day cost & token overview, today's per-model input / output / cache and cost breakdown, a stacked daily-token bar chart with per-model filter chips, and a daily cost line chart.
 
 ## Features
 
@@ -23,7 +23,7 @@ v1.2.0 stable release — a personal-use desktop utility. This release adds Deep
   - Click a pill to open its panel (400px task panel / Coding Plan panel); click again to collapse
   - Automatically shrinks back to the circle 1s after the cursor leaves
 - **Quick tasks** — press Enter to capture; every attribute is optional: due time (Today / Tomorrow / +7d / custom date & time) and a ⚑ three-level priority flag (Low / Medium / High, click to cycle); click the circle on a task to complete it — it strikes through and sinks into the Completed group, click again to restore; overdue tasks turn red, and 10 minutes before a due time the island pops open and flashes the task as a visual reminder; edit mode can change due and priority too; deletions can be undone within 6s, search appears with 5+ tasks, hover a row to see its full text
-- **Coding Plan usage tracking** — supports Kimi / DeepSeek / MiniMax / GLM; enter an API key in the panel and the balance & quota usage is fetched automatically, with manual refresh available; Kimi additionally shows the plan name with 5-hour / weekly quota progress, a usage history bar chart (hover a bar for its cost and token totals), and estimates token cost from local session logs; keys are stored locally only
+- **Coding Plan usage tracking** — supports Kimi / DeepSeek / MiniMax / GLM; enter an API key in the panel and the balance & quota usage is fetched automatically, with manual refresh available; Kimi additionally shows the plan name with 5-hour / weekly quota progress, a usage history bar chart, and estimates token cost from local session logs: today / 30-day cost & token overview, today's per-model input / output / cache and cost breakdown, a stacked daily-token bar chart with per-model filter chips (hover a column for that day's detail), and a daily cost line chart; keys are stored locally only
 - **DeepSeek platform usage** — beyond the API-key balance, you can bind a DeepSeek platform account (phone / email + password, or a pasted usage token) to view the official billing data: today / 30-day cost, a daily cost bar chart (hover a bar for cost / tokens / requests), and cost breakdowns by model (with cache hit rate) and by API key; credentials are configured once and the session renews itself automatically (expired tokens are refreshed by logging in again with the password), and the pill line shows "balance · today's cost"
 - **Faces & clock** — a CSS-drawn blinking face (8 expressions in random rotation, including heart eyes, sleepy breathing and dizzy) alternating with an HH:MM clock every 5s
 - **CSS-drawn monochrome icons** — the sticky note and quota icons on the pill and the calendar due-date button are pure CSS shapes in the grayscale design language; the calendar follows the button's state colors (hover / due set)
