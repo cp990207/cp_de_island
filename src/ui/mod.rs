@@ -105,6 +105,7 @@ pub fn App() -> Element {
     // --- background hooks ---
     hooks::use_memo_persister(memos);
     hooks::use_click_through_poller(desktop.clone(), island);
+    hooks::use_outside_click_collapse(desktop.clone(), island, memos, edit);
     hooks::use_idle_clock(island);
     hooks::use_due_alerts(memos, island);
     hooks::use_autofocus_input(desktop.clone(), island);

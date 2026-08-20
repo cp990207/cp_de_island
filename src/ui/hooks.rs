@@ -4,7 +4,7 @@
 
 use super::format;
 use super::island::FACE_COUNT;
-use super::state::{self, BalanceState, IslandState, MemoListState};
+use super::state::{self, BalanceState, EditState, IslandState, MemoListState};
 use crate::{balance, memo, storage, windowing};
 use dioxus::desktop::DesktopContext;
 use dioxus::prelude::*;
@@ -44,6 +44,44 @@ pub fn use_click_through_poller(desktop: DesktopContext, island: IslandState) {
                 if want != interactive {
                     interactive = want;
                     windowing::set_click_through(&d.window, !want);
+                }
+            }
+        }
+    });
+}
+
+/// Popover dismiss: while a panel is open, a mouse press landing outside the
+/// window collapses it. Presses inside the window are DOM-handled (island
+/// toggles, transparent margin collapses); but the window is barely larger
+/// than the panel, so "click elsewhere" mostly means outside it — poll the
+/// global button state and edge-detect a press with the cursor outside.
+pub fn use_outside_click_collapse(
+    desktop: DesktopContext,
+    island: IslandState,
+    memos: MemoListState,
+    edit: EditState,
+) {
+    use_future(move || {
+        let d = desktop.clone();
+        async move {
+            let mut was_down = false;
+            loop {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let down = windowing::mouse_buttons_down();
+                let pressed = down && !was_down;
+                was_down = down;
+                if !pressed {
+                    continue;
+                }
+                let any_open = *island.expanded.peek() || *island.coding_expanded.peek();
+                if !any_open {
+                    continue;
+                }
+                // Same rect the click-through poller uses while expanded: the
+                // whole window. A press outside it belongs to another app.
+                let rects = windowing::hot_rects(&d.window, true, true);
+                if !windowing::cursor_inside(&rects) {
+                    island.collapse(memos, edit);
                 }
             }
         }

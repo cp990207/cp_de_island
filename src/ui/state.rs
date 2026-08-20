@@ -376,18 +376,29 @@ impl IslandState {
         });
     }
 
-    /// Collapse whichever panel is open: commit any pending edit and reset
-    /// hover — after a margin click the cursor is not on the island, so
-    /// `hovered` must not linger and keep the island wide.
+    /// Collapse whichever panel is open: commit any pending edit and close
+    /// the panels. The island then stays wide for the same 1 s grace as a
+    /// hover-out before shrinking back to the circle — an island-click close
+    /// behaves this way because the cursor rests on the island, and margin /
+    /// outside / Esc closes mirror it. The generation guard cancels the
+    /// shrink if the user re-hovers or re-opens meanwhile.
     pub fn collapse(mut self, memos: MemoListState, edit: EditState) {
-        if !self.expanded() && !self.coding_expanded() {
+        if !*self.expanded.peek() && !*self.coding_expanded.peek() {
             return;
         }
         edit.commit(memos);
         self.expanded.set(false);
         self.coding_expanded.set(false);
-        self.hovered.set(false);
-        self.hover_side.set(0);
+        *self.hover_gen.write() += 1;
+        let generation = *self.hover_gen.read();
+        spawn(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if *self.hover_gen.peek() != generation {
+                return;
+            }
+            self.hovered.set(false);
+            self.hover_side.set(0);
+        });
     }
 
     /// Wheel-step the tip carousel: one notch = one tip, smooth deltas

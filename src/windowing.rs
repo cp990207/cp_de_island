@@ -118,6 +118,25 @@ pub fn cursor_inside(_rects: &[(i32, i32, i32, i32)]) -> bool {
     true
 }
 
+/// Global left/right mouse button state (high bit of `GetAsyncKeyState`).
+/// Used for popover-style dismiss: a press landing outside the window must
+/// collapse the open panel, and outside clicks never reach the webview.
+#[cfg(target_os = "windows")]
+pub fn mouse_buttons_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
+    };
+    unsafe {
+        (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(VK_RBUTTON as i32) as u16 & 0x8000) != 0
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn mouse_buttons_down() -> bool {
+    false
+}
+
 /// Toggle WS_EX_TRANSPARENT | WS_EX_LAYERED so mouse input falls through the
 /// transparent parts of the window to apps underneath. The original extended
 /// style is preserved exactly when interactivity is restored.
