@@ -12,7 +12,7 @@ A lightweight "Dynamic Island" style floating widget for Windows, inspired by Ap
 
 ## Current Status
 
-v1.3.0 stable release — a personal-use desktop utility. This release redesigns the Kimi token-cost block: today / 30-day cost & token overview, today's per-model input / output / cache and cost breakdown, a stacked daily-token bar chart with per-model filter chips, and a daily cost line chart.
+v1.4.0 stable release — a personal-use desktop utility. This release adapts to Zhipu's credit-based quotas (CREDIT_LIMIT), restoring the 5-hour / weekly quota display with real credit counters, adds GLM-5.3 pricing and the ZCode per-model cost breakdown, and brings hover/click value tooltips to the usage charts.
 
 ## Features
 
