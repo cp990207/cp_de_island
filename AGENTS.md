@@ -28,6 +28,15 @@ Copy-Item "target\debug\build\webview2-com-sys-*\out\x64\WebView2Loader.dll" -De
 若在 `flex: 1`（flex 驱动）与 `width: 48px`（长度）之间切换，CSS transition 无法插值，会导致左右互切时一侧瞬缩、一侧瞬开。
 折叠侧固定 `flex-grow: 0; flex-basis: 48px`，展开侧 `flex-grow: 1; flex-basis: 0px`；过渡速率统一走 `--motion-grow` + `--spring-gentle`，与圆球↔岛展开一致。
 
+## GLM Coding Plan 用量接口
+
+端点 `GET https://open.bigmodel.cn/api/monitor/usage/quota/limit`（Authorization = **裸 key**，不带 Bearer）。实现见 `src/balance/glm.rs`，坑点：
+
+- 2026-08 起信用制套餐的 5h/weekly 窗口类型从 `TOKENS_LIMIT` 改名为 `CREDIT_LIMIT`，只认旧类型会解析出 0 条额度且**请求仍然成功**（卡片无报错但额度全消失）。两种类型都要认。
+- CREDIT_LIMIT 携带真实计数：`usage` = 窗口总额度（credits）、`currentValue` = 已用、`remaining` = 剩余、`percentage` 仍在（≈ currentValue/usage）。只有百分比的旧 TOKENS_LIMIT 响应退回 limit=100 伪额度。
+- 5h/weekly 两个窗口按 `nextResetTime` 毫秒时间戳升序区分（较早重置 = 5h）；`TIME_LIMIT` 是 MCP 每月窗口。
+- ZCode 本地成本估算的价格表在 `src/balance/zcode_local.rs` 的 `glm_price_for`（模型名小写精确匹配）；GLM-5.3（2026-08 上线）国内列表价 ¥8 输入/¥28 输出/¥2 缓存读每 1M tokens。新模型上线要补条目，否则成本记 0（token 仍统计）。
+
 ## DeepSeek 平台内部接口（用量统计）
 
 官方 API 只有 `/user/balance`（Bearer = API key）；用量数据在 platform.deepseek.com 网页端，必须用**账号登录 token**（2026-08 起 API key 作 Bearer 已拒绝，报 40003）。实现见 `src/balance/deepseek_usage.rs`，字段坑点：

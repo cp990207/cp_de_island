@@ -41,6 +41,12 @@ pub struct ZcodeCostReport {
     pub daily: Vec<(String, DailyStat)>,
     /// 请求来源分布（main_turn / subagent / session_title / compact）。
     pub by_source: Vec<DimensionStat>,
+    /// 今日按模型拆分，成本降序（与 kimi_local::CostReport 同口径）。
+    pub today_by_model: Vec<DimensionStat>,
+    /// (day, [(model, tokens)]) 升序（30 天窗口），供模型筛选的堆叠图。
+    pub daily_models: Vec<(String, Vec<(String, TokenCount)>)>,
+    /// 30 天窗口内出现过的模型，月 token 总量降序（筛选 chips 顺序）。
+    pub model_names: Vec<String>,
 }
 
 impl super::kimi_local::CostData for ZcodeCostReport {
@@ -65,6 +71,15 @@ impl super::kimi_local::CostData for ZcodeCostReport {
     fn by_source(&self) -> &[DimensionStat] {
         &self.by_source
     }
+    fn today_by_model(&self) -> &[DimensionStat] {
+        &self.today_by_model
+    }
+    fn daily_models(&self) -> &[(String, Vec<(String, TokenCount)>)] {
+        &self.daily_models
+    }
+    fn model_names(&self) -> &[String] {
+        &self.model_names
+    }
 }
 
 fn db_path() -> Option<std::path::PathBuf> {
@@ -79,6 +94,12 @@ fn db_path() -> Option<std::path::PathBuf> {
 /// 未知模型返回 None：不计成本，但 token 仍计入统计。
 fn glm_price_for(model: &str) -> Option<ModelPrice> {
     match model {
+        // GLM-5.3（2026-08 上线）：与 5.2 持平，缓存读略贵（¥2）。
+        "glm-5.3" => Some(ModelPrice {
+            input: 8.0,
+            output: 28.0,
+            cache_read: 2.0,
+        }),
         "glm-5.2" | "glm-5.1" => Some(ModelPrice {
             input: 8.0,
             output: 28.0,
@@ -188,11 +209,10 @@ fn load_records() -> Vec<ZcodeRecord> {
 }
 
 pub fn build_report() -> ZcodeCostReport {
-    let records = load_records();
-    if records.is_empty() {
-        return ZcodeCostReport::default();
-    }
+    build_report_from(&load_records())
+}
 
+fn build_report_from(records: &[ZcodeRecord]) -> ZcodeCostReport {
     let today = today_string();
     let cutoff = {
         let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
@@ -203,8 +223,11 @@ pub fn build_report() -> ZcodeCostReport {
     let mut report = ZcodeCostReport::default();
     let mut daily: BTreeMap<String, DailyStat> = BTreeMap::new();
     let mut by_source: BTreeMap<String, DimensionStat> = BTreeMap::new();
+    let mut today_models: BTreeMap<String, DimensionStat> = BTreeMap::new();
+    let mut daily_models: BTreeMap<String, BTreeMap<String, TokenCount>> = BTreeMap::new();
+    let mut month_models: BTreeMap<String, TokenCount> = BTreeMap::new();
 
-    for r in &records {
+    for r in records {
         let day = local_day(r.ts_ms);
         let cost = cost_of(&r.model, &r.tokens).unwrap_or(0.0);
 
@@ -214,11 +237,28 @@ pub fn build_report() -> ZcodeCostReport {
             let d = daily.entry(day.clone()).or_default();
             d.cost += cost;
             d.tokens += r.tokens;
+            *daily_models
+                .entry(day.clone())
+                .or_default()
+                .entry(r.model.clone())
+                .or_default() += r.tokens;
+            *month_models.entry(r.model.clone()).or_default() += r.tokens;
         }
         if day == today {
             report.today_cost += cost;
             report.today_tokens += r.tokens;
             report.today_requests += 1;
+            let m = today_models
+                .entry(r.model.clone())
+                .or_insert_with(|| DimensionStat {
+                    name: r.model.clone(),
+                    requests: 0,
+                    tokens: TokenCount::default(),
+                    cost: 0.0,
+                });
+            m.requests += 1;
+            m.tokens += r.tokens;
+            m.cost += cost;
         }
 
         // 来源维度。
@@ -237,6 +277,94 @@ pub fn build_report() -> ZcodeCostReport {
     report.by_source = by_source.into_values().collect();
     // 来源按请求数降序，便于稳定展示。
     report.by_source.sort_by(|a, b| b.requests.cmp(&a.requests));
+    // 模型维度与 kimi_local::build_report 同口径：今日按成本降序
+    //（未定价模型退回 token 量），每日模型按 token 总量降序。
+    let mut today_by_model: Vec<DimensionStat> = today_models.into_values().collect();
+    today_by_model.sort_by(|a, b| {
+        b.cost
+            .total_cmp(&a.cost)
+            .then(b.tokens.total().cmp(&a.tokens.total()))
+    });
+    report.today_by_model = today_by_model;
+    report.daily_models = daily_models
+        .into_iter()
+        .map(|(day, m)| {
+            let mut v: Vec<(String, TokenCount)> = m.into_iter().collect();
+            v.sort_by_key(|(_, t)| std::cmp::Reverse(t.total()));
+            (day, v)
+        })
+        .collect();
+    let mut month_models: Vec<(String, TokenCount)> = month_models.into_iter().collect();
+    month_models.sort_by_key(|(_, t)| std::cmp::Reverse(t.total()));
+    report.model_names = month_models.into_iter().map(|(n, _)| n).collect();
 
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec(model: &str, input: u64, output: u64, cache_read: u64) -> ZcodeRecord {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        ZcodeRecord {
+            ts_ms: now_ms,
+            model: model.into(),
+            source: "main_turn".into(),
+            tokens: TokenCount {
+                input,
+                output,
+                cache_read,
+                cache_write: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn glm_53_is_priced() {
+        // 1M 输入 + 1M 输出 = ¥8 + ¥28；缓存读走 ¥2 档。
+        let t = TokenCount {
+            input: 1_000_000,
+            output: 1_000_000,
+            cache_read: 1_000_000,
+            cache_write: 0,
+        };
+        assert!((cost_of("glm-5.3", &t).unwrap() - 38.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn per_model_breakdown_is_aggregated_and_sorted() {
+        let records = vec![
+            rec("glm-5.3", 1_000_000, 0, 0),
+            rec("glm-5.3", 0, 1_000_000, 0),
+            rec("mystery", 9_000_000, 0, 0),
+        ];
+        let report = build_report_from(&records);
+
+        // 今日成本只含定价模型：glm-5.3 = ¥8 + ¥28。
+        assert!((report.today_cost - 36.0).abs() < 1e-9);
+        assert_eq!(report.today_by_model.len(), 2);
+        let top = &report.today_by_model[0];
+        assert_eq!(top.name, "glm-5.3");
+        assert_eq!(top.requests, 2);
+        assert_eq!(top.tokens.total(), 2_000_000);
+        // 未定价模型成本 0，按 token 量排在定价模型之后。
+        assert_eq!(report.today_by_model[1].name, "mystery");
+        assert_eq!(report.today_by_model[1].cost, 0.0);
+
+        // model_names 按月 token 量降序：mystery 9M > glm-5.3 2M。
+        assert_eq!(report.model_names, vec!["mystery", "glm-5.3"]);
+
+        // daily_models 与 daily 的日期桶一一对应，各模型 token 完整。
+        assert_eq!(report.daily_models.len(), 1);
+        let (day, models) = &report.daily_models[0];
+        assert_eq!(day, &report.daily[0].0);
+        assert_eq!(models[0].0, "mystery");
+        assert_eq!(models[0].1.input, 9_000_000);
+        assert_eq!(models[1].0, "glm-5.3");
+        assert_eq!(models[1].1.total(), 2_000_000);
+    }
 }
