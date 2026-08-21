@@ -1936,6 +1936,77 @@ button {
   background: #0891b2;
 }
 
+/* Charts with a value bubble: hover (or click-to-pin) a column/point to see
+   its exact numbers. The bubble is positioned inside the chart's bounds so
+   it can never clip against the card or panel edges. */
+.kimi-chart.hoverable,
+.kimi-chart-stack.hoverable,
+.kimi-line-chart.hoverable {
+  position: relative;
+}
+
+/* Full-height hit column: hover works anywhere above a bar, not just on the
+   (possibly tiny) bar itself. */
+.kimi-chart-hit {
+  flex: 1;
+  min-width: 3px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  cursor: default;
+}
+
+.kimi-chart-hit .kimi-chart-bar {
+  flex: none;
+  width: 100%;
+}
+
+.kimi-chart-hit.active .kimi-chart-bar,
+.kimi-chart-col.active {
+  opacity: 1;
+}
+
+.chart-tip {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 30;
+}
+
+/* Near the chart edges the bubble can't center on its point without
+   overflowing, so it grows inward from the edge instead. */
+.chart-tip.tip-left {
+  transform: translateX(-14%);
+}
+
+.chart-tip.tip-right {
+  transform: translateX(-86%);
+}
+
+.chart-tip-title {
+  font-size: 9px;
+  font-weight: 520;
+  color: var(--text-tertiary);
+}
+
+.chart-tip-detail {
+  font-size: 10px;
+  font-weight: 650;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
 .kimi-cost-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2081,8 +2152,40 @@ button {
   transition: r var(--motion-fast) ease;
 }
 
-.kimi-line-chart circle:hover {
+/* Hit overlay for the cost line chart: full-height day columns painted over
+   the svg. Interaction targets are plain divs because mouse events on svg
+   children don't fire reliably in WebView2. */
+.kimi-line-chart .kimi-line-hits {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.kimi-line-hit {
+  flex: 1;
+  min-width: 3px;
+  cursor: default;
+}
+
+.kimi-line-hit.active {
+  background: rgba(8, 145, 178, 0.08);
+  border-radius: 2px;
+}
+
+/* Hovered/pinned day in the cost line: bigger point + dashed vertical guide
+   down to the axis so the bubble's value is unambiguous. */
+.kimi-line-chart circle.active {
   r: 4px;
+  fill: #0e7490;
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+
+.kimi-line-chart .kimi-line-guide {
+  stroke: rgba(8, 145, 178, 0.45);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
 }
 
 .kimi-line-peak {

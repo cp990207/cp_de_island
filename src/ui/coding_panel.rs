@@ -13,6 +13,7 @@ use crate::balance::deepseek_usage::{self, Credential};
 use crate::balance::{
     ProviderResult,
     kimi_local::{CostData, TokenCount},
+    quota_history::CyclePeak,
 };
 use crate::storage;
 use dioxus::prelude::*;
@@ -278,17 +279,17 @@ fn ProviderCard(
     let is_kimi = pname == "Kimi";
     let is_glm = pname == "GLM";
     let is_deepseek = pname == "DeepSeek";
-    let hist_bars: Vec<f64> = if is_kimi {
+    let hist_peaks: Vec<CyclePeak> = if is_kimi {
         if weekly_view {
-            kimi_hist.weekly.iter().map(|c| c.pct).collect()
+            kimi_hist.weekly.clone()
         } else {
-            kimi_hist.session.iter().map(|c| c.pct).collect()
+            kimi_hist.session.clone()
         }
     } else if is_glm {
         if weekly_view {
-            glm_hist.weekly.iter().map(|c| c.pct).collect()
+            glm_hist.weekly.clone()
         } else {
-            glm_hist.session.iter().map(|c| c.pct).collect()
+            glm_hist.session.clone()
         }
     } else {
         Vec::new()
@@ -313,6 +314,16 @@ fn ProviderCard(
     // report's per-day per-model buckets; the stacked bars then always show
     // input/output/cache for the chosen slice.
     let mut model_filter = use_signal(|| Option::<String>::None);
+    // Hovered/pinned value bubble per chart, as (index into the chart's
+    // series, pinned-by-click). Hover shows the value immediately; click
+    // pins it so it survives the mouse leaving the chart; clicking the
+    // same point again unpins.
+    let mut hist_tip = use_signal(|| Option::<(usize, bool)>::None);
+    let mut tok_tip = use_signal(|| Option::<(usize, bool)>::None);
+    let mut line_tip = use_signal(|| Option::<(usize, bool)>::None);
+    let hist_tip_state = *hist_tip.read();
+    let tok_tip_state = *tok_tip.read();
+    let line_tip_state = *line_tip.read();
     let active_model = model_filter.read().clone();
     let chart_days: Vec<(String, TokenCount)> = cost_opt
         .map(|r| match active_model.as_deref() {
@@ -463,30 +474,78 @@ fn ProviderCard(
                             }
                         }
                     }
-                    // Per-cycle usage history (5h / weekly peaks).
-                    if !hist_bars.is_empty() {
+                    // Per-cycle usage history (5h / weekly peaks). Bars sit
+                    // inside full-height hit columns, so hovering anywhere
+                    // over a cycle (or clicking to pin) shows its numbers.
+                    if !hist_peaks.is_empty() {
                         div { class: "kimi-block",
                             div { class: "kimi-block-head",
                                 span { class: "kimi-block-title", "Usage history" }
                                 div { class: "kimi-toggle",
                                     button {
                                         class: if weekly_view { "" } else { "on" },
-                                        onclick: move |_| hist_weekly.set(false),
+                                        onclick: move |_| {
+                                            hist_weekly.set(false);
+                                            hist_tip.set(None);
+                                        },
                                         "5h"
                                     }
                                     button {
                                         class: if weekly_view { "on" } else { "" },
-                                        onclick: move |_| hist_weekly.set(true),
+                                        onclick: move |_| {
+                                            hist_weekly.set(true);
+                                            hist_tip.set(None);
+                                        },
                                         "7d"
                                     }
                                 }
                             }
-                            div { class: "kimi-chart",
-                                for pct in &hist_bars {
+                            div {
+                                class: "kimi-chart hoverable",
+                                onmouseleave: move |_| {
+                                    if !(*hist_tip.read()).map(|(_, p)| p).unwrap_or(false) {
+                                        hist_tip.set(None);
+                                    }
+                                },
+                                for (i, peak) in hist_peaks.iter().enumerate() {
                                     div {
-                                        class: "kimi-chart-bar",
-                                        style: "height: {pct:.0}%;",
-                                        title: "{pct:.0}%",
+                                        class: if hist_tip_state.is_some_and(|(j, _)| j == i) {
+                                            "kimi-chart-hit active"
+                                        } else {
+                                            "kimi-chart-hit"
+                                        },
+                                        key: "{i}",
+                                        onmouseenter: move |_| hist_tip.set(Some((i, false))),
+                                        onclick: move |_| {
+                                            let pinned = *hist_tip.read() == Some((i, true));
+                                            hist_tip.set(if pinned { None } else { Some((i, true)) });
+                                        },
+                                        div {
+                                            class: "kimi-chart-bar",
+                                            style: "height: {peak.pct:.0}%;",
+                                        }
+                                    }
+                                }
+                                if let Some((i, p)) = hist_tip_state
+                                    .and_then(|(i, _)| hist_peaks.get(i).map(|p| (i, p)))
+                                {
+                                    {
+                                        let at = (i as f64 + 0.5) / hist_peaks.len() as f64 * 100.0;
+                                        let mut detail = format!("peak {:.0}%", p.pct);
+                                        if p.limit > 0 {
+                                            detail.push_str(&format!(
+                                                " · {}/{}",
+                                                fmt_tokens(p.used),
+                                                fmt_tokens(p.limit)
+                                            ));
+                                        }
+                                        rsx! {
+                                            ChartTip {
+                                                at,
+                                                title: format!("ends {}", format::reset_label(&p.reset)),
+                                                detail,
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -578,29 +637,29 @@ fn ProviderCard(
                                         }
                                     }
                                 }
-                                div { class: "kimi-chart-stack",
-                                    for (day, t) in &chart_days {
+                                div {
+                                    class: "kimi-chart-stack hoverable",
+                                    onmouseleave: move |_| {
+                                        if !(*tok_tip.read()).map(|(_, p)| p).unwrap_or(false) {
+                                            tok_tip.set(None);
+                                        }
+                                    },
+                                    for (i, (day, t)) in chart_days.iter().enumerate() {
                                         {
                                             let cache = t.cache_read + t.cache_write;
                                             let hi = t.input as f64 / tok_max as f64 * 100.0;
                                             let ho = t.output as f64 / tok_max as f64 * 100.0;
                                             let hc = cache as f64 / tok_max as f64 * 100.0;
-                                            let tip = match active_model.as_deref() {
-                                                Some(m) => format!(
-                                                    "{day} · {m}: In {} · Out {} · Cache {}",
-                                                    fmt_tokens(t.input),
-                                                    fmt_tokens(t.output),
-                                                    fmt_tokens(cache)
-                                                ),
-                                                None => format!(
-                                                    "{day}: In {} · Out {} · Cache {}",
-                                                    fmt_tokens(t.input),
-                                                    fmt_tokens(t.output),
-                                                    fmt_tokens(cache)
-                                                ),
-                                            };
+                                            let on = tok_tip_state.is_some_and(|(j, _)| j == i);
                                             rsx! {
-                                                div { class: "kimi-chart-col", key: "{day}", title: "{tip}",
+                                                div {
+                                                    class: if on { "kimi-chart-col active" } else { "kimi-chart-col" },
+                                                    key: "{day}",
+                                                    onmouseenter: move |_| tok_tip.set(Some((i, false))),
+                                                    onclick: move |_| {
+                                                        let pinned = *tok_tip.read() == Some((i, true));
+                                                        tok_tip.set(if pinned { None } else { Some((i, true)) });
+                                                    },
                                                     if t.input > 0 {
                                                         div { class: "kimi-chart-seg in", style: "height: {hi:.1}%;" }
                                                     }
@@ -610,6 +669,31 @@ fn ProviderCard(
                                                     if cache > 0 {
                                                         div { class: "kimi-chart-seg cache", style: "height: {hc:.1}%;" }
                                                     }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some((i, (day, t))) = tok_tip_state
+                                        .and_then(|(i, _)| chart_days.get(i).map(|d| (i, d)))
+                                    {
+                                        {
+                                            let cache = t.cache_read + t.cache_write;
+                                            let at = (i as f64 + 0.5) / chart_days.len() as f64 * 100.0;
+                                            let title = match active_model.as_deref() {
+                                                Some(m) => format!("{day} · {m}"),
+                                                None => day.clone(),
+                                            };
+                                            rsx! {
+                                                ChartTip {
+                                                    at,
+                                                    title,
+                                                    detail: format!(
+                                                        "In {} · Out {} · Cache {} · Σ {}",
+                                                        fmt_tokens(t.input),
+                                                        fmt_tokens(t.output),
+                                                        fmt_tokens(cache),
+                                                        fmt_tokens(t.total()),
+                                                    ),
                                                 }
                                             }
                                         }
@@ -629,22 +713,74 @@ fn ProviderCard(
                                     span { class: "kimi-block-title", "Daily cost" }
                                     span { class: "kimi-line-peak", "peak ¥{cost_max:.2}" }
                                 }
-                                div { class: "kimi-line-chart",
+                                div {
+                                    class: "kimi-line-chart hoverable",
+                                    onmouseleave: move |_| {
+                                        if !(*line_tip.read()).map(|(_, p)| p).unwrap_or(false) {
+                                            line_tip.set(None);
+                                        }
+                                    },
                                     svg {
                                         view_box: "0 0 300 56",
                                         preserve_aspect_ratio: "none",
                                         polyline { points: "{line_points}" }
-                                        for (x, y, day, c) in &line_pts {
+                                        if let Some((x, _, _, _)) = line_tip_state
+                                            .and_then(|(i, _)| line_pts.get(i))
+                                        {
+                                            line {
+                                                class: "kimi-line-guide",
+                                                x1: "{x:.1}",
+                                                x2: "{x:.1}",
+                                                y1: "0",
+                                                y2: "56",
+                                            }
+                                        }
+                                        for (i, (x, y, day, _)) in line_pts.iter().enumerate() {
                                             circle {
                                                 key: "{day}",
                                                 cx: "{x:.1}",
                                                 cy: "{y:.1}",
                                                 r: "2.5",
-                                                // svg elements have no `title`
-                                                // attribute in dioxus-html;
-                                                // pass it through as a custom
-                                                // attribute for the tooltip.
-                                                "title": "{day}: ¥{c:.2}",
+                                                class: if line_tip_state.is_some_and(|(j, _)| j == i) {
+                                                    "active"
+                                                } else {
+                                                    ""
+                                                },
+                                            }
+                                        }
+                                    }
+                                    // Hit overlay above the svg: one full-height
+                                    // div per day. The hover/pin interaction lives
+                                    // on plain HTML divs (same as the other
+                                    // charts) because mouse events on svg child
+                                    // elements don't fire reliably in WebView2.
+                                    div { class: "kimi-line-hits",
+                                        for (i, (_, _, day, _)) in line_pts.iter().enumerate() {
+                                            div {
+                                                class: if line_tip_state.is_some_and(|(j, _)| j == i) {
+                                                    "kimi-line-hit active"
+                                                } else {
+                                                    "kimi-line-hit"
+                                                },
+                                                key: "hit-{day}",
+                                                onmouseenter: move |_| line_tip.set(Some((i, false))),
+                                                onclick: move |_| {
+                                                    let pinned = *line_tip.read() == Some((i, true));
+                                                    line_tip.set(if pinned { None } else { Some((i, true)) });
+                                                },
+                                            }
+                                        }
+                                    }
+                                    if let Some((_, (x, _, day, c))) = line_tip_state
+                                        .and_then(|(i, _)| line_pts.get(i).map(|p| (i, p)))
+                                    {
+                                        {
+                                            rsx! {
+                                                ChartTip {
+                                                    at: x / 300.0 * 100.0,
+                                                    title: day.clone(),
+                                                    detail: format!("¥{c:.2}"),
+                                                }
                                             }
                                         }
                                     }
@@ -964,6 +1100,32 @@ fn ProviderCard(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Floating value readout for the mini charts (usage history, daily tokens,
+/// daily cost). Anchored at `at`% of the chart width and clamped near the
+/// edges so the bubble never leaves the chart; `title` is the context line
+/// (cycle end / date), `detail` the numbers. Rendered inside the chart's
+/// `hoverable` container, which is position:relative.
+#[component]
+fn ChartTip(at: f64, title: String, detail: String) -> Element {
+    let class = if at < 22.0 {
+        "chart-tip tip-left"
+    } else if at > 78.0 {
+        "chart-tip tip-right"
+    } else {
+        "chart-tip"
+    };
+    rsx! {
+        div {
+            class: "{class}",
+            style: "left: {at:.1}%;",
+            if !title.is_empty() {
+                span { class: "chart-tip-title", "{title}" }
+            }
+            span { class: "chart-tip-detail", "{detail}" }
         }
     }
 }

@@ -13,6 +13,12 @@ pub struct CyclePeak {
     pub reset: String,
     /// Highest used-percent observed in this cycle (0-100).
     pub pct: f64,
+    /// Latest used/limit sample for the peak (both 0 on entries loaded from
+    /// history files written before these fields existed).
+    #[serde(default)]
+    pub used: u64,
+    #[serde(default)]
+    pub limit: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -48,16 +54,23 @@ impl QuotaHistory {
         };
         if let Some(last) = entries.last_mut() {
             if last.reset == reset {
+                // Keep the raw counters in step with the peak: usage only
+                // grows within a cycle, so the max sample carries both.
+                let changed = used > last.used || limit != last.limit;
+                last.used = last.used.max(used);
+                last.limit = limit;
                 if pct > last.pct {
                     last.pct = pct;
                     return true;
                 }
-                return false;
+                return changed;
             }
         }
         entries.push(CyclePeak {
             reset: reset.to_string(),
             pct,
+            used,
+            limit,
         });
         if entries.len() > keep {
             let overflow = entries.len() - keep;
@@ -124,6 +137,20 @@ mod tests {
         assert!(!h.record(Series::Session, Some("r1"), 25, 100));
         assert_eq!(h.session.len(), 1);
         assert_eq!(h.session[0].pct, 40.0);
+        assert_eq!((h.session[0].used, h.session[0].limit), (40, 100));
+    }
+
+    #[test]
+    fn counters_follow_growth_even_when_pct_rounds_flat() {
+        let mut h = QuotaHistory::default();
+        assert!(h.record(Series::Session, Some("r1"), 10, 1000));
+        // Same rounded percent, higher raw usage -> still a (dirty) change.
+        assert!(h.record(Series::Session, Some("r1"), 14, 1000));
+        assert!((h.session[0].pct - 1.4).abs() < 1e-9);
+        assert_eq!(h.session[0].used, 14);
+        // A limit correction on the same cycle updates the stored limit.
+        assert!(h.record(Series::Session, Some("r1"), 14, 2000));
+        assert_eq!(h.session[0].limit, 2000);
     }
 
     #[test]
