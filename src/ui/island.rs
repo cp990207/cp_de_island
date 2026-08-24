@@ -1,6 +1,7 @@
 //! The island itself: the always-visible circle/pill bar. Left side is the
 //! tasks pill (wheel-cycled tips), right side the coding pill (balance
-//! summary); the circle idles between a face and the clock.
+//! summary), and the third segment the ask pill (AI Q&A); the circle idles
+//! between a face and the clock.
 
 use super::format;
 use super::state::{BalanceState, EditState, IslandState, MemoListState};
@@ -29,8 +30,14 @@ pub fn Island(
     let chevron_visible = island.expanded() && memo_count > 0;
 
     // Island mode: open panel takes priority, then hover, then idle.
-    let is_circle = !island.expanded() && !island.coding_expanded() && island.hover_side() == 0;
-    let is_side_left = island.expanded() || (!island.coding_expanded() && island.hover_side() == 1);
+    let is_circle = !island.expanded()
+        && !island.coding_expanded()
+        && !island.ask_expanded()
+        && island.hover_side() == 0;
+    let is_side_left = island.expanded()
+        || (!island.coding_expanded() && !island.ask_expanded() && island.hover_side() == 1);
+    let is_side_ask = island.ask_expanded()
+        || (!island.expanded() && !island.coding_expanded() && island.hover_side() == 3);
 
     let island_class = if is_circle {
         if island.show_time() {
@@ -40,6 +47,8 @@ pub fn Island(
         }
     } else if is_side_left {
         "island side-left-mode".to_string()
+    } else if is_side_ask {
+        "island side-ask-mode".to_string()
     } else {
         "island side-right-mode".to_string()
     };
@@ -291,6 +300,31 @@ pub fn Island(
                 div {
                     class: "coding-circle-icon",
                     span { class: "coding-icon" }
+                }
+            }
+            div { class: "pill-divider" }
+            div {
+                class: if island.hover_side() == 3 { "side-ask hovered" } else { "side-ask" },
+                onmouseenter: move |_| island.enter_side(3),
+                onmouseleave: move |_| island.leave_side(),
+                onclick: move |evt: MouseEvent| {
+                    evt.stop_propagation();
+                    if *island.suppress_click.peek() {
+                        island.suppress_click.set(false);
+                        return;
+                    }
+                    island.expanded.set(false);
+                    island.coding_expanded.set(false);
+                    island.ask_expanded.toggle();
+                },
+                div {
+                    class: "ask-content",
+                    span { class: "ask-icon" }
+                    span { class: "ask-label", "Ask" }
+                }
+                div {
+                    class: "ask-circle-icon",
+                    span { class: "ask-icon" }
                 }
             }
         }

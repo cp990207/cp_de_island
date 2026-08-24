@@ -53,12 +53,15 @@ pub struct InputState {
 /// Island chrome: panel open state, hover, idle face/clock, tip carousel.
 #[derive(Clone, Copy, PartialEq)]
 pub struct IslandState {
-    /// Tasks panel open (mutually exclusive with `coding_expanded`).
+    /// Tasks panel open (mutually exclusive with the other two panels).
     pub expanded: Signal<bool>,
-    /// Coding panel open (mutually exclusive with `expanded`).
+    /// Coding panel open (mutually exclusive with the other two panels).
     pub coding_expanded: Signal<bool>,
+    /// Ask (AI Q&A) panel open (mutually exclusive with the other two).
+    pub ask_expanded: Signal<bool>,
     pub hovered: Signal<bool>,
-    /// Which side the cursor is over: 0 = none, 1 = left (tasks), 2 = right.
+    /// Which side the cursor is over: 0 = none, 1 = left (tasks),
+    /// 2 = right (coding), 3 = ask.
     pub hover_side: Signal<u8>,
     pub hover_gen: Signal<u64>,
     pub show_time: Signal<bool>,
@@ -332,6 +335,10 @@ impl IslandState {
         *self.coding_expanded.read()
     }
 
+    pub fn ask_expanded(&self) -> bool {
+        *self.ask_expanded.read()
+    }
+
     pub fn hover_side(&self) -> u8 {
         *self.hover_side.read()
     }
@@ -361,7 +368,7 @@ impl IslandState {
 
     /// Debounced hover-out: 1 s grace; suppressed while a panel is open.
     pub fn leave_side(mut self) {
-        if *self.expanded.peek() || *self.coding_expanded.peek() {
+        if *self.expanded.peek() || *self.coding_expanded.peek() || *self.ask_expanded.peek() {
             return;
         }
         *self.hover_gen.write() += 1;
@@ -383,12 +390,13 @@ impl IslandState {
     /// outside / Esc closes mirror it. The generation guard cancels the
     /// shrink if the user re-hovers or re-opens meanwhile.
     pub fn collapse(mut self, memos: MemoListState, edit: EditState) {
-        if !*self.expanded.peek() && !*self.coding_expanded.peek() {
+        if !*self.expanded.peek() && !*self.coding_expanded.peek() && !*self.ask_expanded.peek() {
             return;
         }
         edit.commit(memos);
         self.expanded.set(false);
         self.coding_expanded.set(false);
+        self.ask_expanded.set(false);
         *self.hover_gen.write() += 1;
         let generation = *self.hover_gen.read();
         spawn(async move {

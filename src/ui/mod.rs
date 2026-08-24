@@ -1,8 +1,9 @@
 //! The view layer. `App` assembles the shared state, wires the background
-//! hooks, and lays out the three top-level pieces — island, tasks panel,
-//! coding panel. Feature logic lives in `state` (actions) and `hooks`
-//! (background tasks); the pieces live in their own modules.
+//! hooks, and lays out the four top-level pieces — island, tasks panel,
+//! coding panel, ask panel. Feature logic lives in `state` (actions) and
+//! `hooks` (background tasks); the pieces live in their own modules.
 
+mod ask_panel;
 mod coding_panel;
 mod format;
 mod hooks;
@@ -12,6 +13,7 @@ mod state;
 
 use crate::windowing::{COLLAPSED_W, ISLAND_BLEED};
 use crate::{balance, storage};
+use ask_panel::AskPanel;
 use coding_panel::CodingPanel;
 use dioxus::prelude::*;
 use island::Island;
@@ -50,6 +52,7 @@ pub fn App() -> Element {
     let island = IslandState {
         expanded: use_signal(|| false),
         coding_expanded: use_signal(|| false),
+        ask_expanded: use_signal(|| false),
         hovered: use_signal(|| false),
         hover_side: use_signal(|| 0),
         hover_gen: use_signal(|| 0),
@@ -115,6 +118,8 @@ pub fn App() -> Element {
         "stage visual-expanded"
     } else if island.coding_expanded() {
         "stage coding-expanded"
+    } else if island.ask_expanded() {
+        "stage ask-expanded"
     } else {
         "stage"
     };
@@ -144,6 +149,7 @@ pub fn App() -> Element {
             Island { island, memos, edit, balance }
             MemoPanel { memos, edit, input }
             CodingPanel { balance }
+            AskPanel {}
         }
     }
 }

@@ -28,6 +28,20 @@ Copy-Item "target\debug\build\webview2-com-sys-*\out\x64\WebView2Loader.dll" -De
 若在 `flex: 1`（flex 驱动）与 `width: 48px`（长度）之间切换，CSS transition 无法插值，会导致左右互切时一侧瞬缩、一侧瞬开。
 折叠侧固定 `flex-grow: 0; flex-basis: 48px`，展开侧 `flex-grow: 1; flex-basis: 0px`；过渡速率统一走 `--motion-grow` + `--spring-gentle`，与圆球↔岛展开一致。
 
+### 岛是三段（2026-08 起）
+`side-left`（任务）/ `side-right`（coding）/ `side-ask`（AI 问答）。circle 态把 right、ask 两段 `flex-basis` 归零隐藏（圆球=左段）；模式优先级 = 面板开 > 悬停 > 空闲，见 `island.rs` 的 `is_circle`/`is_side_left`/`is_side_ask` 判定。新增互斥面板要同步改五处：`IslandState` 的 open signal 组、`collapse()`/`leave_side()` 早退、`hooks.rs` 穿透轮询与外部点击的 `any_open`/`wide`、`ui/mod.rs` 的 `stage_class`、CSS 的 `.ask-expanded .ask-panel-shell` gate。
+
+## AI 问答（Ask 面板）
+
+实现在 `src/ask.rs`（OpenAI 兼容 chat/completions 客户端）+ `src/ui/ask_panel.rs`。key 复用 Coding 面板的 providers.json（`ask::find_key` 取该 provider 第一个非空 key 的实例，不区分多实例）。坑点：
+
+- 端点/模型集中在 `ask::PROVIDERS` 一张表，换模型只改一处：GLM `open.bigmodel.cn/api/paas/v4/chat/completions`（`glm-5.3`）、DeepSeek `api.deepseek.com/chat/completions`（`deepseek-chat`，别名自动路由最新版）、Kimi `api.kimi.com/coding/v1/chat/completions`（`kimi-k2-turbo-preview`）。**Kimi coding plan 的 key（sk-kimi- 前缀）必须走 api.kimi.com 的 /coding/v1 前缀**，老 api.moonshot.cn / .ai 都报 Invalid Authentication。
+- **GLM chat 接口用标准 `Bearer` 鉴权**，与 quota 监控接口的裸 key（Authorization 直填）不同，别照抄 `balance/glm.rs`。
+- 一次性返回（`stream:false`），无 SSE；120s 超时。401/403 → Auth 错误提示 key 失效；非 2xx 尝试从 `{"error":{"message":...}}` 提取服务端报错。
+- Kimi K2 是 reasoning 模型：响应里 `reasoning_content` 是思考过程、`content` 才是答案，解析只取 `content`；设小 `max_tokens` 会被 reasoning 耗尽导致 content 为空（所以请求不设 max_tokens）。GLM coding plan key 调 chat 接口走平台余额，欠费报 1113「余额不足」，消息会原样透出到错误行。
+- 输入框自动增高用 CSS `field-sizing: content` + `max-height` 封顶内滚（Chromium 123+，WebView2 evergreen 满足），无 JS 参与。
+- 对话多轮（发最近 16 条）、内存态不落盘；textarea 全局字体/reset 靠 app.css 顶部把 `textarea` 并入 `button, input` 选择器组。
+
 ## GLM Coding Plan 用量接口
 
 端点 `GET https://open.bigmodel.cn/api/monitor/usage/quota/limit`（Authorization = **裸 key**，不带 Bearer）。实现见 `src/balance/glm.rs`，坑点：

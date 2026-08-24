@@ -37,8 +37,11 @@ pub fn use_click_through_poller(desktop: DesktopContext, island: IslandState) {
                 tokio::time::sleep(Duration::from_millis(30)).await;
                 let wide = *island.hovered.peek()
                     || *island.expanded.peek()
-                    || *island.coding_expanded.peek();
-                let any_open = *island.expanded.peek() || *island.coding_expanded.peek();
+                    || *island.coding_expanded.peek()
+                    || *island.ask_expanded.peek();
+                let any_open = *island.expanded.peek()
+                    || *island.coding_expanded.peek()
+                    || *island.ask_expanded.peek();
                 let rects = windowing::hot_rects(&d.window, any_open, wide);
                 let want = windowing::cursor_inside(&rects);
                 if want != interactive {
@@ -73,7 +76,9 @@ pub fn use_outside_click_collapse(
                 if !pressed {
                     continue;
                 }
-                let any_open = *island.expanded.peek() || *island.coding_expanded.peek();
+                let any_open = *island.expanded.peek()
+                    || *island.coding_expanded.peek()
+                    || *island.ask_expanded.peek();
                 if !any_open {
                     continue;
                 }
@@ -163,6 +168,10 @@ pub fn use_autofocus_input(desktop: DesktopContext, island: IslandState) {
             let _ = desktop
                 .webview
                 .evaluate_script("document.getElementById('memo-input')?.focus();");
+        } else if island.ask_expanded() {
+            let _ = desktop
+                .webview
+                .evaluate_script("document.getElementById('ask-input')?.focus();");
         }
     });
 }

@@ -14,13 +14,15 @@ body,
 
 body,
 button,
-input {
+input,
+textarea {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
     sans-serif;
 }
 
 button,
-input {
+input,
+textarea {
   border: 0;
   outline: none;
   color: inherit;
@@ -119,7 +121,8 @@ button {
    flex-driven size and a length. This is what lets the shrink/expand below
    actually animate when the cursor crosses between the two sides. */
 .side-left,
-.side-right {
+.side-right,
+.side-ask {
   height: 48px;
   border-radius: 999px;
   display: flex;
@@ -134,7 +137,8 @@ button {
     padding var(--motion-grow) var(--spring-gentle);
 }
 
-.island.circle .side-right {
+.island.circle .side-right,
+.island.circle .side-ask {
   flex-basis: 0px;
   opacity: 0;
   pointer-events: none;
@@ -152,6 +156,12 @@ button {
   padding: 0 18px;
 }
 
+.island.side-ask-mode .side-ask {
+  flex-grow: 1;
+  flex-basis: 0px;
+  padding: 0 18px;
+}
+
 .pill-divider {
   width: 1px;
   height: 20px;
@@ -162,7 +172,8 @@ button {
 }
 
 .island.side-left-mode .pill-divider,
-.island.side-right-mode .pill-divider {
+.island.side-right-mode .pill-divider,
+.island.side-ask-mode .pill-divider {
   opacity: 1;
 }
 
@@ -1020,15 +1031,18 @@ button {
   .island,
   .side-left,
   .side-right,
+  .side-ask,
   .panel,
   .panel-shell,
   .coding-panel-shell,
+  .ask-panel-shell,
   .memo-item,
   .circle-face,
   .circle-clock,
   .circle-face .eye,
   .circle-face .mouth,
   .pill-swap-line,
+  .ask-typing .dot,
   button {
     animation: none;
     transition: opacity 120ms ease, background 120ms ease;
@@ -1442,6 +1456,88 @@ button {
 
 .coding-amount.critical {
   color: #ff3b30;
+}
+
+/* --- Ask pill: third island segment --- */
+
+.ask-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  transition: opacity 200ms ease 180ms, transform 200ms ease 180ms;
+}
+
+.island.side-left-mode .side-ask .ask-content,
+.island.side-right-mode .side-ask .ask-content {
+  opacity: 0;
+  transform: scale(0.92);
+  pointer-events: none;
+  transition: opacity var(--motion-fast) ease 0ms,
+    transform var(--motion-fast) ease 0ms;
+}
+
+.island.side-ask-mode .side-left .pill-content,
+.island.side-ask-mode .side-right .coding-content {
+  opacity: 0;
+  transform: scale(0.92);
+  pointer-events: none;
+  transition: opacity var(--motion-fast) ease 0ms,
+    transform var(--motion-fast) ease 0ms;
+}
+
+/* Speech bubble drawn in CSS, like the sticky-note and coding icons: an
+   outlined rounded box with a small rotated-square tail. */
+.ask-icon {
+  position: relative;
+  width: 14px;
+  height: 12px;
+  flex-shrink: 0;
+  border: 1.6px solid var(--text-primary);
+  border-radius: 4px;
+}
+
+.ask-icon::after {
+  content: "";
+  position: absolute;
+  bottom: -3.2px;
+  left: 3px;
+  width: 5px;
+  height: 5px;
+  background: var(--bg-pill);
+  border-right: 1.6px solid var(--text-primary);
+  border-bottom: 1.6px solid var(--text-primary);
+  border-radius: 0 0 2px 0;
+  transform: rotate(45deg);
+}
+
+.ask-circle-icon {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 250ms ease;
+}
+
+.island.side-left-mode .side-ask .ask-circle-icon,
+.island.side-right-mode .side-ask .ask-circle-icon {
+  opacity: 1;
+}
+
+.island.side-ask-mode .side-left .tips-circle-icon,
+.island.side-ask-mode .side-right .coding-circle-icon {
+  opacity: 1;
+}
+
+.ask-label {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text-primary);
+  white-space: nowrap;
 }
 
 /* --- Coding panel (mirrors tasks panel) --- */
@@ -2331,6 +2427,294 @@ button {
 
 .side-right.hovered {
   background: rgba(0, 0, 0, 0.03);
+}
+
+.side-ask.hovered {
+  background: rgba(0, 0, 0, 0.03);
+}
+
+/* --- Ask panel (mirrors coding panel) --- */
+
+.ask-panel-shell {
+  width: 400px;
+  flex-shrink: 0;
+  margin-top: 0;
+  height: 0;
+  opacity: 0;
+  transform: scale(0.18, 0.08);
+  transform-origin: 50% -51px;
+  pointer-events: none;
+  overflow: hidden;
+  will-change: height, opacity, transform;
+  transition: height var(--motion-ui) var(--motion-ease),
+    margin-top var(--motion-ui) var(--motion-ease),
+    opacity var(--motion-ui) var(--motion-ease),
+    transform var(--motion-ui) var(--motion-ease);
+}
+
+.ask-expanded .ask-panel-shell {
+  height: 430px;
+  margin-top: 8px;
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+}
+
+.ask-panel {
+  position: relative;
+  width: 400px;
+  height: 422px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-radius: 20px;
+  background: var(--bg-panel);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  border: 1px solid var(--border-panel);
+  box-shadow: var(--shadow-panel), var(--glow-top);
+}
+
+.ask-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+}
+
+.ask-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.ask-providers {
+  display: flex;
+  gap: 4px;
+}
+
+.ask-provider {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--text-secondary);
+  background: var(--bg-item);
+  border: 1px solid var(--border-subtle);
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
+}
+
+.ask-provider:hover {
+  background: var(--bg-item-hover);
+}
+
+.ask-provider.active {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.ask-clear {
+  margin-left: auto;
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  transition: color var(--motion-fast) ease, background var(--motion-fast) ease;
+}
+
+.ask-clear:hover {
+  color: var(--text-secondary);
+  background: var(--bg-item);
+}
+
+.ask-clear:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ask-clear:disabled:hover {
+  color: var(--text-tertiary);
+  background: transparent;
+}
+
+.ask-msgs {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+
+.ask-msgs::-webkit-scrollbar {
+  width: 4px;
+}
+
+.ask-msgs::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.1);
+}
+
+.ask-bubble {
+  max-width: 86%;
+  padding: 8px 11px;
+  border-radius: 14px;
+  font-size: 12.5px;
+  font-weight: 520;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ask-bubble.user {
+  align-self: flex-end;
+  background: var(--accent);
+  color: rgba(255, 255, 255, 0.96);
+  border-bottom-right-radius: 5px;
+}
+
+.ask-bubble.ai {
+  align-self: flex-start;
+  background: var(--bg-item);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-bottom-left-radius: 5px;
+}
+
+.ask-empty {
+  margin: auto;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-tertiary);
+  padding: 0 16px;
+}
+
+.ask-error {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #ff3b30;
+}
+
+/* Three bouncing dots while a completion is in flight. */
+.ask-typing {
+  display: flex;
+  gap: 4px;
+  padding: 11px 13px;
+}
+
+.ask-typing .dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  animation: askDot 1.2s ease-in-out infinite;
+}
+
+.ask-typing .dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.ask-typing .dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes askDot {
+  0%, 60%, 100% {
+    transform: translateY(0);
+    opacity: 0.5;
+  }
+  30% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+.ask-input-row {
+  flex-shrink: 0;
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+/* Auto-growing composer: field-sizing keeps the box at content height up to
+   the cap, then it scrolls. Chromium 123+ (WebView2 is evergreen). */
+.ask-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  max-height: 110px;
+  padding: 9px 13px;
+  border-radius: 12px;
+  background: var(--bg-input);
+  font-size: 13px;
+  font-weight: 520;
+  line-height: 1.45;
+  color: var(--text-primary);
+  resize: none;
+  field-sizing: content;
+  overflow-y: auto;
+  transition: background var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
+}
+
+.ask-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.ask-input:focus {
+  background: rgba(0, 0, 0, 0.02);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.ask-send {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--motion-fast) var(--motion-spring),
+    background var(--motion-fast) ease;
+}
+
+.ask-send:hover {
+  background: var(--accent-hover);
+}
+
+.ask-send:active {
+  transform: scale(0.94);
+}
+
+.ask-send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ask-send:disabled:hover {
+  background: var(--accent);
+}
+
+.ask-send:disabled:active {
+  transform: none;
+}
+
+/* Up arrow made of two borders, like the CSS-drawn island icons. */
+.ask-send-arrow {
+  width: 8px;
+  height: 8px;
+  border-top: 2px solid rgba(255, 255, 255, 0.96);
+  border-left: 2px solid rgba(255, 255, 255, 0.96);
+  transform: rotate(45deg) translate(1px, 1px);
 }
 
 /* ---- Per-provider fetch failure states ---- */

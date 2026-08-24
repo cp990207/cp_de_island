@@ -4,6 +4,7 @@
 //! Dioxus launch. All feature code lives in the modules below — see `ui` for
 //! the view layer (state / hooks / components).
 
+mod ask;
 mod balance;
 mod memo;
 mod storage;
