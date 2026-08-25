@@ -42,12 +42,15 @@ Copy-Item "target\debug\build\webview2-com-sys-*\out\x64\WebView2Loader.dll" -De
 
 实现在 `src/ask.rs`（OpenAI 兼容 chat/completions 客户端）+ `src/ui/ask_panel.rs`。key 复用 Coding 面板的 providers.json（`ask::find_key` 取该 provider 第一个非空 key 的实例，不区分多实例）。坑点：
 
-- 端点/模型集中在 `ask::PROVIDERS` 一张表，换模型只改一处：GLM `open.bigmodel.cn/api/paas/v4/chat/completions`（`glm-5.3`）、DeepSeek `api.deepseek.com/chat/completions`（`deepseek-chat`，别名自动路由最新版）、Kimi `api.kimi.com/coding/v1/chat/completions`（`kimi-k2-turbo-preview`）。**Kimi coding plan 的 key（sk-kimi- 前缀）必须走 api.kimi.com 的 /coding/v1 前缀**，老 api.moonshot.cn / .ai 都报 Invalid Authentication。
+- 端点/模型集中在 `ask::PROVIDERS` 一张表，换模型只改一处：GLM `open.bigmodel.cn/api/coding/paas/v4/chat/completions`（`glm-5.3`）、DeepSeek `api.deepseek.com/chat/completions`（`deepseek-chat`，别名自动路由最新版）、Kimi `api.kimi.com/coding/v1/chat/completions`（`kimi-k2-turbo-preview`）。**Kimi coding plan 的 key（sk-kimi- 前缀）必须走 api.kimi.com 的 /coding/v1 前缀**，老 api.moonshot.cn / .ai 都报 Invalid Authentication。**GLM coding plan key 同理必须走 /api/coding/paas/v4**：普通 /api/paas/v4 端点不认订阅、按平台余额计费（欠费报 1113「余额不足」，消息会透出到错误行）。
 - **GLM chat 接口用标准 `Bearer` 鉴权**，与 quota 监控接口的裸 key（Authorization 直填）不同，别照抄 `balance/glm.rs`。
-- 一次性返回（`stream:false`），无 SSE；120s 超时。401/403 → Auth 错误提示 key 失效；非 2xx 尝试从 `{"error":{"message":...}}` 提取服务端报错。
-- Kimi K2 是 reasoning 模型：响应里 `reasoning_content` 是思考过程、`content` 才是答案，解析只取 `content`；设小 `max_tokens` 会被 reasoning 耗尽导致 content 为空（所以请求不设 max_tokens）。GLM coding plan key 调 chat 接口走平台余额，欠费报 1113「余额不足」，消息会原样透出到错误行。
+- **SSE 流式**（`stream:true` + `Accept: text/event-stream`）：`ask::complete_stream` 用 `resp.chunk()` 逐块读（reqwest 需 `stream` feature），**不能设 client 总超时**（会掐断长流），改为 `connect_timeout(15s)` + 每块 `tokio::time::timeout(90s)` 防挂死。SSE 行解析在 `feed_sse_bytes`/`sse_line`：字节缓冲按 `\n` 切行（防 chunk 切断多字节字符）、忽略 `:` 注释行、`data: [DONE]` 终止、GLM 末尾 usage chunk 的 `choices` 为空直接跳过。401/403 → Auth 错误提示 key 失效；非 2xx 尝试从 `{"error":{"message":...}}` 提取服务端报错。
+- Kimi K2 是 reasoning 模型：流式 delta 里 `reasoning_content` 是思考过程、`content` 才是答案，两者都透出（UI 思考过程灰色小字流式显示、答案出现后折叠成 `<details>`）；历史上下文只回传 `content`。设小 `max_tokens` 会被 reasoning 耗尽导致 content 为空（所以请求不设 max_tokens）。
+- 发送路径三分：`send`（新问题，push User bubble）→ `dispatch`（快照历史、push 占位、spawn 流式）；`retry`（错误行旁的 Retry 按钮）先 pop 失败遗留的部分回答、再对**当前选中 provider** 重发最后一条 User——切换 provider 后点 Retry 即换家重问。
+- **回答按 Markdown 渲染**：`src/ui/markdown.rs` 的 `md_html`（pulldown-cmark，tables+strikethrough）→ `dangerous_inner_html` 注入。安全过滤必须保留：丢弃 `Html`/`InlineHtml` 事件（0.13 无 IncludeFragment），Link/Image URL 走 `safe_url` 协议白名单（http/https/mailto/相对路径，含冒号的其余 scheme 换 `#`）。流式期间每帧对全文重新 md 渲染（未闭合代码块 pulldown 能容忍）；不做语法高亮。
+- 流式 UI 骨架：发送即 push 空 `Bubble::Assistant`占位，delta 就地 `last_mut()` 追加（Clear 竞态时 match 不上自然丢弃）；错误时占位仍全空才移除，部分内容保留。闪烁光标是纯 CSS：`.ask-bubble.ai.streaming .ask-md > :last-child::after`（不能把光标做成 innerHTML 的兄弟节点，`dangerous_inner_html` 的 div 里放不了 rsx 子元素）。自动滚动只在「接近底部(<160px)」时跟随，用户上翻不被拉回。
 - 输入框自动增高用 CSS `field-sizing: content` + `max-height` 封顶内滚（Chromium 123+，WebView2 evergreen 满足），无 JS 参与。
-- 对话多轮（发最近 16 条）、内存态不落盘；textarea 全局字体/reset 靠 app.css 顶部把 `textarea` 并入 `button, input` 选择器组。
+- 对话多轮（发最近 16 条）、内存态不落盘；textarea 全局字体/reset 靠 app.css 顶部把 `textarea` 并入 `button, input` 选择器组。rsx 子级里不能写 `let` 语句和 `match` 臂（只能 if let 链），Dioxus 0.7 的坑。
 
 ## GLM Coding Plan 用量接口
 

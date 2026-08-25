@@ -8,6 +8,7 @@ mod coding_panel;
 mod format;
 mod hooks;
 mod island;
+mod markdown;
 mod memo_panel;
 mod state;
 

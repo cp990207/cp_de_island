@@ -1,8 +1,15 @@
 //! Ask panel: the AI Q&A view (third island feature). Reuses the API keys
 //! saved in the Coding panel (providers.json), keeps a multi-turn
 //! conversation in memory, and clears with the app.
+//!
+//! Answers arrive as an SSE stream: an empty assistant bubble is pushed as a
+//! placeholder the moment the question is sent, and every delta appends to it
+//! in place. Reasoning models fill `reasoning` first (shown live in a details
+//! block that collapses once the answer starts), then `content`, which is
+//! rendered as markdown.
 
-use crate::ask::{self, ChatMessage};
+use crate::ask::{self, ChatMessage, DeltaKind};
+use crate::ui::markdown;
 use dioxus::prelude::*;
 
 /// How many recent bubbles are sent as context each turn. Bounds request
@@ -12,14 +19,19 @@ const HISTORY_CAP: usize = 16;
 #[derive(Clone, PartialEq)]
 pub enum Bubble {
     User(String),
-    Assistant(String),
+    Assistant {
+        content: String,
+        reasoning: String,
+    },
 }
 
 impl Bubble {
     fn to_wire(&self) -> ChatMessage {
         match self {
             Bubble::User(t) => ChatMessage::user(t.clone()),
-            Bubble::Assistant(t) => ChatMessage::assistant(t.clone()),
+            // Only finished answer text is sent back as context; the thinking
+            // process stays client-side.
+            Bubble::Assistant { content, .. } => ChatMessage::assistant(content.clone()),
         }
     }
 }
@@ -51,7 +63,10 @@ pub fn AskPanel() -> Element {
         .unwrap_or("GLM");
     let selected_str = selected;
 
-    // Keep the newest turn (or the typing dots) in view.
+    // Follow the newest output, but only while the reader is already near the
+    // bottom: the 160px slack covers one streaming frame's growth, so pinned
+    // readers stay pinned, while anyone scrolled up to re-read is never
+    // yanked back down.
     use_effect(move || {
         let turns = messages.read().len();
         let waiting = *busy.read();
@@ -59,18 +74,13 @@ pub fn AskPanel() -> Element {
             return;
         }
         let _ = desktop.webview.evaluate_script(
-            "let el = document.getElementById('ask-msgs'); if (el) el.scrollTop = el.scrollHeight;",
+            "let el = document.getElementById('ask-msgs');\
+             if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;",
         );
     });
 
-    let bubbles: Vec<(bool, String)> = messages
-        .read()
-        .iter()
-        .map(|b| match b {
-            Bubble::User(t) => (true, t.clone()),
-            Bubble::Assistant(t) => (false, t.clone()),
-        })
-        .collect();
+    let list: Vec<Bubble> = messages.read().clone();
+    let last_index = list.len().saturating_sub(1);
     let waiting = *busy.read();
     let can_send = !keyed.is_empty() && !waiting && !input.read().trim().is_empty();
 
@@ -98,7 +108,7 @@ pub fn AskPanel() -> Element {
                     button {
                         class: "ask-clear",
                         title: "Clear conversation",
-                        disabled: bubbles.is_empty() && !waiting,
+                        disabled: list.is_empty() && !waiting,
                         onclick: move |_| {
                             messages.set(Vec::new());
                             error.set(String::new());
@@ -114,31 +124,69 @@ pub fn AskPanel() -> Element {
                             class: "ask-empty",
                             "No API key yet — add one in the Coding panel and it works here too."
                         }
-                    } else if bubbles.is_empty() && !waiting {
+                    } else if list.is_empty() && !waiting {
                         div {
                             class: "ask-empty",
                             "Ask anything · Enter to send · Shift+Enter for a new line"
                         }
                     } else {
-                        for (i, (mine, text)) in bubbles.iter().enumerate() {
-                            div {
-                                class: if *mine { "ask-bubble user" } else { "ask-bubble ai" },
-                                key: "{i}",
-                                "{text}"
-                            }
-                        }
-                        if waiting {
-                            div {
-                                class: "ask-bubble ai ask-typing",
-                                span { class: "dot" }
-                                span { class: "dot" }
-                                span { class: "dot" }
+                        for (i, bubble) in list.iter().enumerate() {
+                            if let Bubble::User(text) = bubble {
+                                div {
+                                    class: "ask-bubble user",
+                                    key: "{i}",
+                                    "{text}"
+                                }
+                            } else if let Bubble::Assistant { content, reasoning } = bubble {
+                                // Last bubble while streaming gets the
+                                // blinking caret via CSS on the inner
+                                // markdown/reasoning blocks.
+                                div {
+                                    class: if waiting && i == last_index { "ask-bubble ai streaming" } else { "ask-bubble ai" },
+                                    key: "{i}",
+                                    if !reasoning.is_empty() {
+                                        details {
+                                            class: "ask-reasoning",
+                                            open: waiting && i == last_index,
+                                            summary { "Thinking" },
+                                            div {
+                                                class: "ask-reasoning-body",
+                                                "{reasoning}"
+                                            }
+                                        }
+                                    }
+                                    if content.is_empty() {
+                                        if reasoning.is_empty() {
+                                            // Nothing arrived yet — typing dots.
+                                            div {
+                                                class: "ask-typing",
+                                                span { class: "dot" }
+                                                span { class: "dot" }
+                                                span { class: "dot" }
+                                            }
+                                        }
+                                    } else {
+                                        div {
+                                            class: "ask-md",
+                                            dangerous_inner_html: markdown::md_html(content),
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 if !error.read().is_empty() {
-                    div { class: "ask-error", "{error.read()}" }
+                    div {
+                        class: "ask-error-row",
+                        span { class: "ask-error", "{error.read()}" }
+                        button {
+                            class: "ask-retry",
+                            disabled: waiting,
+                            onclick: move |_| retry(messages, busy, error, selected_str),
+                            "Retry"
+                        }
+                    }
                 }
                 div {
                     class: "ask-input-row",
@@ -171,13 +219,14 @@ pub fn AskPanel() -> Element {
     }
 }
 
-/// Push the user's turn and fetch the answer. The user message stays even on
-/// failure so the question can simply be asked again; errors surface on the
-/// error line below the message list.
+/// Push the user's turn and stream the answer. The user message stays even
+/// on failure so the question can simply be asked again; errors surface on
+/// the error line below the message list, and any partial answer already
+/// streamed is kept.
 fn send(
     mut messages: Signal<Vec<Bubble>>,
     mut input: Signal<String>,
-    mut busy: Signal<bool>,
+    busy: Signal<bool>,
     mut error: Signal<String>,
     provider: &str,
 ) {
@@ -191,25 +240,98 @@ fn send(
     };
     input.set(String::new());
     error.set(String::new());
-    busy.set(true);
     messages.write().push(Bubble::User(text));
+    dispatch(messages, busy, error, provider, &key);
+}
+
+/// Re-send the last question — the usual flow after a failure or after
+/// switching providers. A leftover partial answer is dropped so the retried
+/// turn starts clean; the question bubble itself stays put.
+fn retry(
+    mut messages: Signal<Vec<Bubble>>,
+    busy: Signal<bool>,
+    mut error: Signal<String>,
+    provider: &str,
+) {
+    if *busy.peek() {
+        return;
+    }
+    {
+        let mut list = messages.write();
+        if matches!(list.last(), Some(Bubble::Assistant { .. })) {
+            list.pop();
+        }
+    }
+    if !matches!(messages.read().last(), Some(Bubble::User(_))) {
+        return;
+    }
+    let Some(key) = ask::find_key(provider) else {
+        error.set("No API key saved for this provider.".into());
+        return;
+    };
+    error.set(String::new());
+    dispatch(messages, busy, error, provider, &key);
+}
+
+/// Shared send path — the question is already the last bubble in `messages`.
+/// Snapshots the conversation context, adds the streaming placeholder and
+/// spawns the request; every delta appends to the placeholder in place.
+fn dispatch(
+    mut messages: Signal<Vec<Bubble>>,
+    mut busy: Signal<bool>,
+    mut error: Signal<String>,
+    provider: &str,
+    key: &str,
+) {
     // Multi-turn context: the freshest HISTORY_CAP bubbles, including the
-    // question just pushed.
+    // question just pushed. Snapshot before the placeholder goes in so the
+    // empty bubble never reaches the server.
     let start = messages.read().len().saturating_sub(HISTORY_CAP);
     let history: Vec<ChatMessage> = messages.read()[start..]
         .iter()
         .map(Bubble::to_wire)
         .collect();
+    messages.write().push(Bubble::Assistant {
+        content: String::new(),
+        reasoning: String::new(),
+    });
+    busy.set(true);
     let provider = provider.to_string();
+    let key = key.to_string();
     spawn(async move {
-        let outcome = ask::complete(&provider, &key, &history).await;
+        let outcome = ask::complete_stream(&provider, &key, &history, |kind, chunk| {
+            // Clear pressed mid-stream (or a bubble was swapped): the write
+            // simply misses and the delta is dropped.
+            if let Some(Bubble::Assistant { content, reasoning }) = messages.write().last_mut() {
+                match kind {
+                    DeltaKind::Answer => content.push_str(chunk),
+                    DeltaKind::Reasoning => reasoning.push_str(chunk),
+                }
+            }
+        })
+        .await;
         busy.set(false);
         match outcome {
-            Ok(answer) if answer.trim().is_empty() => {
-                messages.write().push(Bubble::Assistant("(empty response)".into()));
+            Ok(()) => {
+                // Ok guarantees some text arrived; a reasoning-only turn
+                // still deserves an explicit answer placeholder.
+                if let Some(Bubble::Assistant { content, .. }) = messages.write().last_mut() {
+                    if content.is_empty() {
+                        *content = "(no answer text)".into();
+                    }
+                }
             }
-            Ok(answer) => messages.write().push(Bubble::Assistant(answer)),
-            Err(e) => error.set(e.to_string()),
+            Err(e) => {
+                error.set(e.to_string());
+                // Remove the placeholder only if nothing ever arrived;
+                // partial answers stay visible next to the error line.
+                let mut list = messages.write();
+                if let Some(Bubble::Assistant { content, reasoning }) = list.last_mut() {
+                    if content.is_empty() && reasoning.is_empty() {
+                        list.pop();
+                    }
+                }
+            }
         }
     });
 }

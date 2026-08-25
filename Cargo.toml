@@ -19,7 +19,10 @@ time = { version = "0.3", features = ["local-offset", "parsing", "formatting"] }
 # default-features = false 干掉 native-tls(schannel) 双后端 + wasm 死代码，
 # 只保留 rustls 单后端（webpki-roots 内置根证书），4 个 provider 全是普通
 # HTTPS GET，无任何 TLS 后端特定 API，切 rustls 行为完全一致。
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# stream: Ask 面板的 SSE 流式回复需要 Response::chunk() 逐块读取。
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+# Ask 面板的 Markdown 渲染（纯 Rust，无重依赖）。
+pulldown-cmark = "0.13"
 # bundled = statically compiles SQLite C source into the binary, so the app
 # stays a single exe with zero external DLL requirements.
 rusqlite = { version = "0.32", features = ["bundled"] }
