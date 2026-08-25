@@ -49,7 +49,7 @@ pub fn App() -> Element {
         due: use_signal(|| None),
         show_due_strip: use_signal(|| false),
     };
-    let island = IslandState {
+    let mut island = IslandState {
         expanded: use_signal(|| false),
         coding_expanded: use_signal(|| false),
         ask_expanded: use_signal(|| false),
@@ -72,6 +72,7 @@ pub fn App() -> Element {
         coding_swap_gen: use_signal(|| 0),
         tip_step_at: use_signal(std::time::Instant::now),
         coding_step_at: use_signal(std::time::Instant::now),
+        context_menu: use_signal(|| None),
     };
     // Keyless DeepSeek instances never go through the balance fetch (no API
     // key), so their cards + synthetic balances come from the usage cache at
@@ -139,6 +140,9 @@ pub fn App() -> Element {
             // The island and the panel stop propagation so their own clicks
             // never reach this handler.
             onclick: move |_| island.collapse(memos, edit),
+            // Any press closes the right-click menu (mousedown bubbles from
+            // every child; the menu's own quit item runs before this on it).
+            onmousedown: move |_| island.context_menu.set(None),
             // Esc collapses the panel. Inputs handle their own Esc first
             // (clear draft / cancel edit) and stop propagation.
             onkeydown: move |evt| {

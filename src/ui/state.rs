@@ -95,6 +95,11 @@ pub struct IslandState {
     /// `MIN_STEP_INTERVAL` are swallowed, not queued.
     pub tip_step_at: Signal<Instant>,
     pub coding_step_at: Signal<Instant>,
+    /// Right-click context menu: Some((x, y)) = open at that viewport
+    /// position (clamped on render), None = closed. The menu is an
+    /// interactive overlay, so the click-through poller and the outside-click
+    /// dismiss treat it like an open panel.
+    pub context_menu: Signal<Option<(f64, f64)>>,
 }
 
 /// Coding-side data from the periodic fetch: remote balances, local cost
@@ -390,6 +395,9 @@ impl IslandState {
     /// outside / Esc closes mirror it. The generation guard cancels the
     /// shrink if the user re-hovers or re-opens meanwhile.
     pub fn collapse(mut self, memos: MemoListState, edit: EditState) {
+        // The context menu rides along: any dismiss path (margin click, Esc,
+        // outside press) closes it too, even when no panel was open.
+        self.context_menu.set(None);
         if !*self.expanded.peek() && !*self.coding_expanded.peek() && !*self.ask_expanded.peek() {
             return;
         }

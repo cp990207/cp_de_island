@@ -41,7 +41,10 @@ pub fn use_click_through_poller(desktop: DesktopContext, island: IslandState) {
                     || *island.ask_expanded.peek();
                 let any_open = *island.expanded.peek()
                     || *island.coding_expanded.peek()
-                    || *island.ask_expanded.peek();
+                    || *island.ask_expanded.peek()
+                    // The context menu is an interactive overlay: while it is
+                    // open the whole window must stay clickable.
+                    || island.context_menu.peek().is_some();
                 let rects = windowing::hot_rects(&d.window, any_open, wide);
                 let want = windowing::cursor_inside(&rects);
                 if want != interactive {
@@ -78,7 +81,8 @@ pub fn use_outside_click_collapse(
                 }
                 let any_open = *island.expanded.peek()
                     || *island.coding_expanded.peek()
-                    || *island.ask_expanded.peek();
+                    || *island.ask_expanded.peek()
+                    || island.context_menu.peek().is_some();
                 if !any_open {
                     continue;
                 }

@@ -1458,6 +1458,110 @@ button {
   color: #ff3b30;
 }
 
+/* --- Island overlays: coding hover preview card + right-click menu --- */
+
+/* Flex child right under the island; grows downward like the panel shells,
+   but stays non-interactive (pointer-events: none) so the window's hot
+   regions and click-through polling never change. */
+.hover-card {
+  max-width: 340px;
+  max-height: 0;
+  margin-top: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: 14px;
+  background: var(--bg-panel);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  border: 1px solid var(--border-panel);
+  box-shadow: var(--shadow-panel), var(--glow-top);
+  transform: translateY(-4px);
+  transition: max-height var(--motion-ui) var(--motion-ease),
+    margin-top var(--motion-ui) var(--motion-ease),
+    opacity var(--motion-ui) var(--motion-ease),
+    transform var(--motion-ui) var(--motion-ease);
+}
+
+.hover-card.open {
+  max-height: 220px;
+  margin-top: 8px;
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.hover-card-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  white-space: nowrap;
+}
+
+.hover-card-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.hover-card-row.error .hover-card-dot {
+  background: #ff3b30;
+}
+
+.hover-card-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  flex-shrink: 0;
+}
+
+.hover-card-line {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hover-card-row.error .hover-card-line {
+  color: #ff3b30;
+  font-weight: 500;
+}
+
+/* Fixed at the right-click point (viewport == page: the window never
+   scrolls). Above the panels despite preceding them in the DOM. */
+.island-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 128px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--bg-panel);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  border: 1px solid var(--border-panel);
+  box-shadow: var(--shadow-panel), var(--glow-top);
+}
+
+.island-menu-item {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.island-menu-item:hover {
+  background: var(--bg-item-hover);
+}
+
 /* --- Ask pill: third island segment --- */
 
 .ask-content {

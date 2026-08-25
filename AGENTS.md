@@ -31,6 +31,13 @@ Copy-Item "target\debug\build\webview2-com-sys-*\out\x64\WebView2Loader.dll" -De
 ### 岛是三段（2026-08 起）
 `side-left`（任务）/ `side-right`（coding）/ `side-ask`（AI 问答）。circle 态把 right、ask 两段 `flex-basis` 归零隐藏（圆球=左段）；模式优先级 = 面板开 > 悬停 > 空闲，见 `island.rs` 的 `is_circle`/`is_side_left`/`is_side_ask` 判定。新增互斥面板要同步改五处：`IslandState` 的 open signal 组、`collapse()`/`leave_side()` 早退、`hooks.rs` 穿透轮询与外部点击的 `any_open`/`wide`、`ui/mod.rs` 的 `stage_class`、CSS 的 `.ask-expanded .ask-panel-shell` gate。
 
+### 岛上两个浮层（悬停卡片 / 右键菜单，2026-08 起）
+都在 `island.rs` 里、以 fragment 根挂在 section 之后，行为约束相反：
+
+- **CodingHoverCard**（悬停 coding 段时的汇总卡片）：纯展示层，CSS 必须 `pointer-events: none`——它**不进** `any_open`/`wide`/hot_rects，穿透轮询完全不用动。显示条件直接复用 `hover_side()==2 && 三个面板全关`，节奏跟 hover 的 100ms 去抖/1s 宽限自然同步。尺寸动画走 `max-height: 0 ↔ 220px`（行数不定，不能用面板那种固定 height）。岛的 monitor 收集逻辑在 `coding_items()` 自由函数，药丸与卡片共用。
+- **IslandMenu**（右键菜单，含唯一退出项）：**可交互浮层**，地位等同面板——`hooks.rs` 穿透轮询与外部点击的 `any_open` 都要加 `context_menu.is_some()`（打开期间整窗可交互）；`collapse()` 开头统一清 `context_menu`，Esc/margin 点击/窗口外按下都能连带关菜单。菜单项用 `onmousedown` 触发（不是 click）：main 的全局 mousedown dismiss 在冒泡阶段清 signal，目标处理器先跑才稳。坐标用 `evt.client_coordinates()`（窗口永不滚动，fixed 定位=视口坐标），render 时 clamp 进 436×516 窗口。
+- 岛根部的原生 `title` 帮助文案已删：OS 气泡 1 秒后会盖在悬停卡片上，且当初"Right-click to quit"的语义已失效。
+
 ## AI 问答（Ask 面板）
 
 实现在 `src/ask.rs`（OpenAI 兼容 chat/completions 客户端）+ `src/ui/ask_panel.rs`。key 复用 Coding 面板的 providers.json（`ask::find_key` 取该 provider 第一个非空 key 的实例，不区分多实例）。坑点：

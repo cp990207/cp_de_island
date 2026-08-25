@@ -5,6 +5,7 @@
 
 use super::format;
 use super::state::{BalanceState, EditState, IslandState, MemoListState};
+use crate::windowing::{WINDOW_H, WINDOW_W};
 use crate::{memo, storage};
 use dioxus::html::geometry::WheelDelta;
 use dioxus::html::input_data::MouseButton;
@@ -13,6 +14,36 @@ use std::time::Duration;
 
 /// Number of face expression assets (face-0 .. face-N-1 in the CSS).
 pub const FACE_COUNT: u8 = 8;
+
+/// All monitor instances in panel order (provider type rank, then instance
+/// id): (instance id, provider label, summary line). The line is None when
+/// the last fetch errored. Shared by the pill carousel and the hover card so
+/// the two views always agree.
+fn coding_items(balance: BalanceState) -> Vec<(String, String, Option<String>)> {
+    let data = balance.data.read();
+    let errs = balance.errors.read();
+    let meta = balance.meta.read();
+    let usage = balance.deepseek_usage.read();
+    let mut ids: Vec<&String> = data.keys().collect();
+    for k in errs.keys() {
+        if !ids.contains(&k) {
+            ids.push(k);
+        }
+    }
+    ids.sort_by(|a, b| {
+        let rank = |id: &str| meta.get(id).map_or(99, |s| format::provider_rank(s));
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+    });
+    ids.iter()
+        .map(|id| {
+            let label = meta.get(*id).cloned().unwrap_or_else(|| (*id).to_string());
+            let line = data
+                .get(*id)
+                .map(|r| format::coding_pill_line(r, usage.get(*id)).1);
+            ((*id).clone(), label, line)
+        })
+        .collect()
+}
 
 #[component]
 pub fn Island(
@@ -108,31 +139,7 @@ pub fn Island(
     // the left side. Ordered like the panel: provider type rank, then
     // instance id. Each item is (instance id, provider label, summary line);
     // the line is None when the last fetch errored.
-    let coding_items: Vec<(String, String, Option<String>)> = {
-        let data = balance.data.read();
-        let errs = balance.errors.read();
-        let meta = balance.meta.read();
-        let usage = balance.deepseek_usage.read();
-        let mut ids: Vec<&String> = data.keys().collect();
-        for k in errs.keys() {
-            if !ids.contains(&k) {
-                ids.push(k);
-            }
-        }
-        ids.sort_by(|a, b| {
-            let rank = |id: &str| meta.get(id).map_or(99, |s| format::provider_rank(s));
-            rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
-        });
-        ids.iter()
-            .map(|id| {
-                let label = meta.get(*id).cloned().unwrap_or_else(|| (*id).to_string());
-                let line = data
-                    .get(*id)
-                    .map(|r| format::coding_pill_line(r, usage.get(*id)).1);
-                ((*id).clone(), label, line)
-            })
-            .collect()
-    };
+    let coding_items = coding_items(balance);
     let coding_len = coding_items.len();
     // The modulo guards against the list shrinking (removed monitors) while
     // the wheel index points past the new end — same guard as the tips.
@@ -168,10 +175,11 @@ pub fn Island(
     rsx! {
         section {
             class: "{island_class}",
-            title: "Click to open · Scroll to switch · Shift+drag to move · Right-click to quit",
-            oncontextmenu: {
-                let d = desktop.clone();
-                move |_| d.close()
+            // Right-click opens the quit menu instead of quitting outright —
+            // an accidental click must not take the whole island down.
+            oncontextmenu: move |evt: MouseEvent| {
+                let c = evt.client_coordinates();
+                island.context_menu.set(Some((c.x, c.y)));
             },
             onmousedown: {
                 let d = desktop.clone();
@@ -326,6 +334,79 @@ pub fn Island(
                     class: "ask-circle-icon",
                     span { class: "ask-icon" }
                 }
+            }
+        }
+        CodingHoverCard { island, balance }
+        IslandMenu { island }
+    }
+}
+
+/// Hover preview under the island: the pill can only fit one ellipsized
+/// summary line at a time, so hovering the coding segment floats this card
+/// with every monitor's full line (and the fetch error of any monitor that
+/// has no data). Purely presentational — pointer events stay none, so the
+/// window's hot regions are untouched.
+#[component]
+fn CodingHoverCard(island: IslandState, balance: BalanceState) -> Element {
+    let items = coding_items(balance);
+    let show = island.hover_side() == 2
+        && !island.expanded()
+        && !island.coding_expanded()
+        && !island.ask_expanded()
+        && !items.is_empty();
+    let errors = balance.errors.read();
+    let rows: Vec<(String, String, String, bool)> = items
+        .into_iter()
+        .map(|(id, label, line)| {
+            let text = line.clone().unwrap_or_else(|| {
+                errors
+                    .get(&id)
+                    .map_or_else(|| "No data".to_string(), |e| format!("⚠ {e}"))
+            });
+            (id, label, text, line.is_some())
+        })
+        .collect();
+    rsx! {
+        div {
+            class: if show { "hover-card open" } else { "hover-card" },
+            for (id, label, text, ok) in rows {
+                div {
+                    class: if ok { "hover-card-row" } else { "hover-card-row error" },
+                    key: "{id}",
+                    span { class: "hover-card-dot" }
+                    span { class: "hover-card-label", "{label}" }
+                    span { class: "hover-card-line", "{text}" }
+                }
+            }
+        }
+    }
+}
+
+/// Right-click menu. Quitting is the app's only exit, so it sits behind an
+/// explicit click instead of the old quit-on-right-click; any press
+/// elsewhere or Esc closes it (via the window-wide mousedown / `collapse`).
+/// The click-through poller treats it like an open panel so the whole
+/// window stays interactive while it is up.
+#[component]
+fn IslandMenu(island: IslandState) -> Element {
+    let Some((mx, my)) = *island.context_menu.read() else {
+        return rsx! {};
+    };
+    let desktop = dioxus::desktop::window();
+    // Keep the menu inside the fixed-size window.
+    let x = mx.clamp(8.0, WINDOW_W - 136.0);
+    let y = my.clamp(8.0, WINDOW_H - 48.0);
+    rsx! {
+        div {
+            class: "island-menu",
+            style: "left: {x:.0}px; top: {y:.0}px;",
+            button {
+                class: "island-menu-item",
+                // mousedown, not click: the window-wide mousedown dismiss
+                // clears the menu on press, but the target handler fires
+                // first — and quitting makes the rest moot anyway.
+                onmousedown: move |_| desktop.close(),
+                "Quit memo-pill"
             }
         }
     }
